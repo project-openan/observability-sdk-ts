@@ -36,15 +36,18 @@ const task = { "extension.name": "task-t", "task.type": "diagnosis" };
 
 const span = observe.trace("SendMessage", SignalKind.CLIENT, task);
 await span.makeCurrent(async () =&gt; {
-  observe.log("gen_ai.agent.a2at.message", LogSeverity.INFO, "诊断完成", task, { span });
-  observe.metric("task.duration", 42_000, { "task.type": "diagnosis" });
-  observe.metric("task.count", 1, { "task.type": "diagnosis" });
+  observe.log("message", LogSeverity.INFO, "诊断完成", task, { span });
+  const result = { "task.type": "diagnosis", "task.status": "completed" };
+  observe.metric("task.duration", 42_000, result, span);
+  observe.metric("task.count", 1, result, span);
   span.ok();
 });
 span.end();
 await sdk.close();</code></pre>
 
 ObservationSpan.makeCurrent(callback) 会在 OpenTelemetry 当前上下文中执行同步或异步任务。ObservationSpan.error(error) 会记录异常并标记 Span 失败。
+
+`observe.metric` 的第四个可选参数可提供 Span 上下文以供 exemplar 采样。当前 OpenTelemetry JS Metrics SDK 接受该上下文，但尚未导出 exemplars。
 
 ## Trace 上下文传播
 

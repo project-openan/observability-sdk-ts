@@ -36,9 +36,10 @@ const task = { "extension.name": "task-t", "task.type": "diagnosis" };
 
 const span = observe.trace("SendMessage", SignalKind.CLIENT, task);
 await span.makeCurrent(async () =&gt; {
-  observe.log("gen_ai.agent.a2at.message", LogSeverity.INFO, "diagnosis completed", task, { span });
-  observe.metric("task.duration", 42_000, { "task.type": "diagnosis" });
-  observe.metric("task.count", 1, { "task.type": "diagnosis" });
+  observe.log("message", LogSeverity.INFO, "diagnosis completed", task, { span });
+  const result = { "task.type": "diagnosis", "task.status": "completed" };
+  observe.metric("task.duration", 42_000, result, span);
+  observe.metric("task.count", 1, result, span);
   span.ok();
 });
 span.end();
@@ -49,6 +50,8 @@ if (!(await sdk.flush())) {
 await sdk.close();</code></pre>
 
 ObservationSpan.makeCurrent(callback) runs synchronous or asynchronous work with the span active in OpenTelemetry context. ObservationSpan.error(error) records an exception and marks the span as failed.
+
+The optional fourth argument to `observe.metric` supplies a span context for exemplar sampling. The current OpenTelemetry JS Metrics SDK accepts the context but does not yet export exemplars.
 
 ## Workflow and agent signals
 
@@ -61,16 +64,20 @@ const workflow = {
   "workflow.type": "fault-diagnosis",
   "workflow.status": "running",
 };
-const span = observe.trace("a2at.workflow", SignalKind.INTERNAL, workflow);
+const span = observe.trace("workflow", SignalKind.INTERNAL, workflow);
 await span.makeCurrent(async () =&gt; {
   observe.metric("workflow.duration", 42, {
     "workflow.type": "fault-diagnosis",
     "workflow.status": "completed",
-  });
-  observe.log("gen_ai.agent.a2at.workflow", LogSeverity.INFO, "workflow completed", {
+  }, span);
+  observe.metric("workflow.count", 1, {
+    "workflow.type": "fault-diagnosis",
+    "workflow.status": "completed",
+  }, span);
+  observe.log("workflow", LogSeverity.INFO, "workflow completed", {
     ...workflow,
     "workflow.status": "completed",
-  });
+  }, { span });
   span.ok();
 });
 span.end();

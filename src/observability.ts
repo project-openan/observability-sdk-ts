@@ -69,22 +69,18 @@ export class Observability {
       if (parent !== undefined && !(parent instanceof ObservationSpan)) throw new TypeError("parent must be an ObservationSpan");
       const spanKind = spanKindFrom(kind);
       const isA2a = this.catalog.a2a.traceNames.has(name);
-      const isStreamEvent = name === this.catalog.a2a.streamEvent || name === this.catalog.a2a.streamError;
+      const isLinkedSpan = name === this.catalog.a2a.streamEvent
+        || name === this.catalog.a2a.streamError
+        || name === this.catalog.a2a.subscribeEvent
+        || name === this.catalog.a2a.subscribeEnd;
+      const usesEventAttributes = name === this.catalog.a2a.streamEvent || name === this.catalog.a2a.subscribeEvent;
       let definition: SignalDefinition | undefined;
       if (isA2a) {
         if (spanKind !== SpanKind.CLIENT && spanKind !== SpanKind.SERVER) throw new TypeError("A2A spans require CLIENT or SERVER kind");
         if (this.catalog.a2a.clientOnlyTraces.has(name) && spanKind !== SpanKind.CLIENT) throw new TypeError("A2A trace is client-only");
         if (this.catalog.a2a.serverOnlyTraces.has(name) && spanKind !== SpanKind.SERVER) throw new TypeError("A2A trace is server-only");
         const extension = selectExtension(attributes, this.catalog.spans, this.catalog);
-        if (name === this.catalog.a2a.streamNegotiation) {
-          definition = {
-            ...(this.catalog.a2a.streamNegotiationSpan.extension
-              ? { extension: this.catalog.a2a.streamNegotiationSpan.extension }
-              : {}),
-            allowed: new Set([...this.catalog.a2a.span.allowed, ...this.catalog.a2a.streamNegotiationSpan.allowed]),
-            required: this.catalog.a2a.streamNegotiationSpan.required,
-          };
-        } else if (extension) {
+        if (extension) {
           if (name !== this.catalog.a2a.message && name !== this.catalog.a2a.stream) throw new TypeError("A2A extension attributes are only supported on message traces");
           definition = {
             ...(extension.extension ? { extension: extension.extension } : {}),
@@ -92,7 +88,7 @@ export class Observability {
             required: extension.required,
           };
         } else {
-          definition = name === this.catalog.a2a.streamEvent ? this.catalog.a2a.streamEventSpan : this.catalog.a2a.span;
+          definition = usesEventAttributes ? this.catalog.a2a.streamEventSpan : this.catalog.a2a.span;
         }
       } else {
         if (spanKind !== SpanKind.INTERNAL) throw new TypeError("Workflow and agent spans require INTERNAL kind");
@@ -101,14 +97,14 @@ export class Observability {
       }
       const converted = validateAttributes(attributes, "S", definition, this.catalog);
       const parentContext = parent?.context ?? currentContext;
-      const links = isStreamEvent ? getStreamLinks(parent, currentContext) : [];
-      const spanParentContext = isStreamEvent ? ROOT_CONTEXT : parentContext;
+      const links = isLinkedSpan ? getStreamLinks(parent, currentContext) : [];
+      const spanParentContext = isLinkedSpan ? ROOT_CONTEXT : parentContext;
       const span = this.tracer.startSpan(name, {
         kind: spanKind,
         attributes: converted as SpanAttributes,
         ...(links.length ? { links } : {}),
       }, spanParentContext);
-      const spanContext = trace.setSpan(isStreamEvent ? contextRoot : parentContext, span);
+      const spanContext = trace.setSpan(spanParentContext, span);
       return new ObservationSpan(span, spanContext, definition, this.catalog);
     } catch {
       DIAGNOSTICS.warn("Observation trace rejected");
@@ -116,10 +112,15 @@ export class Observability {
     }
   }
 
-  metric(metricId: string, value: number, attributes: Readonly<Record<string, unknown>> = {}): void {
+  /**
+   * Records a metric sample, optionally supplying the span context.
+   * The current OpenTelemetry JS Metrics SDK accepts this context but does not export Exemplars.
+   */
+  metric(metricId: string, value: number, attributes: Readonly<Record<string, unknown>> = {}, span?: ObservationSpan): void {
     if (!this.enabled()) return;
     try {
       if (typeof metricId !== "string" || !metricId) throw new TypeError("metric name is required");
+      if (span !== undefined && !(span instanceof ObservationSpan)) throw new TypeError("span must be an ObservationSpan");
       const definition = this.metricDefinition(metricId);
       if (!definition) throw new TypeError("unknown metric");
       if (metricId.startsWith("gen_ai.agent.a2at.") && definition.a2a) throw new TypeError("A2A metric names do not use the A2A-T prefix");
@@ -135,8 +136,8 @@ export class Observability {
       if ([...definition.required].some((key) => !supplied.has(key))) throw new TypeError("required metric dimension is missing");
       const metricAttributes = { ...converted } as Record<string, AttributeValue>;
       if (definition.a2a) metricAttributes["gen_ai.system"] = "a2a";
-      if (definition.histogram) this.histograms.get(definition.name)?.record(value, metricAttributes);
-      else this.counters.get(definition.name)?.add(value, metricAttributes);
+      if (definition.histogram) this.histograms.get(definition.name)?.record(value, metricAttributes, span?.context);
+      else this.counters.get(definition.name)?.add(value, metricAttributes, span?.context);
     } catch {
       DIAGNOSTICS.warn("Observation metric rejected");
     }
@@ -157,7 +158,7 @@ export class Observability {
       const severityNumber = SEVERITY_NUMBERS[normalizedSeverity];
       if (severityNumber === undefined) throw new TypeError("unsupported log severity");
       let definition: SignalDefinition | undefined;
-      if (name === "gen_ai.agent.a2at.message") {
+      if (name === this.catalog.messageLog) {
         definition = selectExtension(attributes, this.catalog.logs, this.catalog);
         if (!definition) throw new TypeError("message logs require a supported extension");
       } else {
@@ -242,8 +243,6 @@ function getStreamLinks(parent: ObservationSpan | undefined, currentContext: Con
     ? [{ context: candidate }]
     : [];
 }
-
-const contextRoot = ROOT_CONTEXT;
 
 const SEVERITY_NUMBERS: Readonly<Record<LogSeverity, SeverityNumber>> = {
   [LogSeverity.TRACE]: SeverityNumber.TRACE,

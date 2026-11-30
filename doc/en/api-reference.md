@@ -31,13 +31,13 @@ Supported environment variables are `OTEL_EXPORTER_OTLP_PROTOCOL`, `OTEL_EXPORTE
 
 `observe.trace(name, kind, attributes?, parent?)` starts a configured span and returns an `ObservationSpan`. Invalid or unsupported spans produce an invalid no-op handle and a value-free warning. `ObservationSpan` provides `attributes`, `ok`, `error(error?)`, `makeCurrent(callback)`, `close`, and `end`.
 
-`observe.metric(metricId, value, attributes?)` records a configured counter or histogram sample. Values must be finite and non-negative. Integer attributes and counters must be safe JavaScript integers.
+`observe.metric(metricId, value, attributes?, span?)` records a configured counter or histogram sample. Values must be finite and non-negative. Integer attributes and counters must be safe JavaScript integers. Pass `span` to supply its context for exemplar sampling; the current OpenTelemetry JS Metrics SDK accepts the context but does not yet export exemplars.
 
 `observe.log(name, severity, body, attributes?, { span?, context? }?)` emits a structured log. The severity can be one of `LogSeverity.TRACE`, `DEBUG`, `INFO`, `WARN`, `ERROR`, or `FATAL`. Pass at most one span or explicit OpenTelemetry context.
 
 `observe.logRecord(severity, body, attributes?, { eventName?, timestamp?, exception?, context? }?)` emits a general OpenTelemetry log without a configured signal schema. The timestamp is a JavaScript `Date`; attributes may contain strings, booleans, finite numbers, or string arrays. String values and the exception message are sanitized before export.
 
-A2A trace names use JSON-RPC method names such as `SendMessage`, `SendStreamingMessage`, `GetTask`, `CancelTask`, `ListTasks`, and push-notification configuration methods. `GetExtendedAgentCard` and `SendPushNotification` are client-only; `SendStreamingMessage-negotiation` is server-only. Stream events may include task status and artifact attributes, and message spans may include transport, protocol version, model, and token usage.
+A2A trace names use JSON-RPC method names such as `SendMessage`, `SendStreamingMessage`, `SubscribeToTask`, `GetTask`, `CancelTask`, `ListTasks`, and push-notification configuration methods. `GetExtendedAgentCard` and `SendPushNotification` are client-only. Stream and subscription `-event` spans accept task status and artifact attributes. Their `-event` and `-end` spans are independent spans linked to the parent or current span when available. Message logs use the name `message`.
 
 Signal names, attribute types, requirements, and metric dimensions come from the bundled YAML files in `src/config`. String values are redacted for common credentials and URL query/user information before export.
 

@@ -33,9 +33,10 @@ const span = observe.trace("SendMessage", SignalKind.CLIENT, {
 });
 
 await span.makeCurrent(async () => {
-  observe.log("gen_ai.agent.a2at.message", LogSeverity.INFO, "Diagnosis request accepted", attributes, { span });
-  observe.metric("task.duration", 1250, { "task.type": "diagnosis", "task.object": "router-17" });
-  observe.metric("task.count", 1, { "task.type": "diagnosis" });
+  observe.log("message", LogSeverity.INFO, "Diagnosis request accepted", attributes, { span });
+  const metricAttributes = { "task.type": "diagnosis", "task.object": "router-17", "task.status": "completed" };
+  observe.metric("task.duration", 1250, metricAttributes, span);
+  observe.metric("task.count", 1, metricAttributes, span);
   span.ok();
 });
 

@@ -31,13 +31,13 @@
 
 `observe.trace(name, kind, attributes?, parent?)` 启动已配置的 Span，并返回 `ObservationSpan`。遇到无效或不支持的 Span 时会返回无效 no-op 句柄并输出不含属性值的告警。`ObservationSpan` 提供 `attributes`、`ok`、`error(error?)`、`makeCurrent(callback)`、`close` 和 `end`。
 
-`observe.metric(metricId, value, attributes?)` 记录配置的 Counter 或 Histogram 样本。数值必须有限且非负；整数属性和 Counter 值必须是 JavaScript 安全整数。
+`observe.metric(metricId, value, attributes?, span?)` 记录配置的 Counter 或 Histogram 样本。数值必须有限且非负；整数属性和 Counter 值必须是 JavaScript 安全整数。传入 `span` 可提供上下文供 exemplar 采样；当前 OpenTelemetry JS Metrics SDK 接受该上下文，但尚未导出 exemplars。
 
 `observe.log(name, severity, body, attributes?, { span?, context? }?)` 发送结构化 Log。Severity 可选 `LogSeverity.TRACE`、`DEBUG`、`INFO`、`WARN`、`ERROR` 或 `FATAL`。Span 与显式 OpenTelemetry Context 最多传入一个。
 
 `observe.logRecord(severity, body, attributes?, { eventName?, timestamp?, exception?, context? }?)` 发送不使用预定义信号 Schema 的通用 OpenTelemetry Log。时间戳使用 JavaScript `Date`；属性支持字符串、布尔值、有限数值和字符串数组。导出前会清理字符串属性和异常信息。
 
-A2A Trace 名称使用 JSON-RPC 方法名，例如 `SendMessage`、`SendStreamingMessage`、`GetTask`、`CancelTask`、`ListTasks` 和推送通知配置方法。`GetExtendedAgentCard` 与 `SendPushNotification` 仅支持 Client；`SendStreamingMessage-negotiation` 仅支持 Server。流事件可记录任务状态和 Artifact 属性，消息 Span 可记录传输方式、协议版本、模型及 Token 用量。
+A2A Trace 名称使用 JSON-RPC 方法名，例如 `SendMessage`、`SendStreamingMessage`、`SubscribeToTask`、`GetTask`、`CancelTask`、`ListTasks` 和推送通知配置方法。`GetExtendedAgentCard` 与 `SendPushNotification` 仅支持 Client。流和订阅的 `-event` Span 可记录任务状态及 Artifact 属性；对应的 `-event` 与 `-end` Span 独立创建，并在 parent 或当前 Span 可用时建立链接。消息 Log 使用名称 `message`。
 
 支持的信号名称、属性类型、必填字段和 Metric 维度由 `src/config` 中的 YAML 文件定义。导出前会对常见凭据和 URL 查询信息进行脱敏。
 

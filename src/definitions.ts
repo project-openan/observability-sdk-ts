@@ -55,13 +55,13 @@ export interface A2aProtocolDefinition {
   readonly stream: string;
   readonly streamEvent: string;
   readonly streamError: string;
-  readonly streamNegotiation: string;
+  readonly subscribeEvent: string;
+  readonly subscribeEnd: string;
   readonly traceNames: ReadonlySet<string>;
   readonly clientOnlyTraces: ReadonlySet<string>;
   readonly serverOnlyTraces: ReadonlySet<string>;
   readonly span: SignalDefinition;
   readonly streamEventSpan: SignalDefinition;
-  readonly streamNegotiationSpan: SignalDefinition;
 }
 
 export interface SignalCatalog {
@@ -70,6 +70,7 @@ export interface SignalCatalog {
   readonly spans: ReadonlyMap<string, SignalDefinition>;
   readonly logs: ReadonlyMap<string, SignalDefinition>;
   readonly versions: ReadonlyMap<string, string>;
+  readonly messageLog: string;
   readonly a2a: A2aProtocolDefinition;
   namedTrace(name: string): SignalDefinition | undefined;
   namedLog(name: string): SignalDefinition | undefined;
@@ -87,6 +88,7 @@ export function loadCatalog(): SignalCatalog {
   const namedLogs = new Map<string, NamedSignalDefinition>();
   const versions = new Map<string, string>();
   let a2a: A2aProtocolDefinition | undefined;
+  let messageLog: string | undefined;
 
   for (const filename of ["a2at.yaml", "agent.yaml", "workflow.yaml"]) {
     let root: Mapping;
@@ -149,49 +151,70 @@ export function loadCatalog(): SignalCatalog {
       spans.set(extension, signal(item.span_attributes, `${filename}.extensions.${extension}.span_attributes`, extension));
       logs.set(extension, signal(item.log_attributes, `${filename}.extensions.${extension}.log_attributes`, extension));
     }
-    loadNamedSignals(root.traces ?? {}, `${filename}.traces`, traces);
-    loadNamedSignals(root.logs ?? {}, `${filename}.logs`, namedLogs);
-
-    if (Object.hasOwn(root, "a2a")) {
+    const tracePath = filename + ".traces";
+    const traceSection = mapping(root.traces ?? {}, tracePath);
+    if (Object.hasOwn(traceSection, "a2a")) {
       if (a2a) throw new Error("Duplicate A2A protocol configuration");
-      const protocol = mapping(root.a2a, `${filename}.a2a`);
-      const special = mapping(protocol.special_traces, `${filename}.a2a.special_traces`);
-      const message = stringValue(special.message, `${filename}.a2a.special_traces.message`);
-      const stream = stringValue(special.stream, `${filename}.a2a.special_traces.stream`);
-      const streamEvent = stringValue(special.stream_event, `${filename}.a2a.special_traces.stream_event`);
-      const streamError = stringValue(special.stream_error, `${filename}.a2a.special_traces.stream_error`);
-      const streamNegotiation = stringValue(special.stream_negotiation, `${filename}.a2a.special_traces.stream_negotiation`);
-      const traceNames = new Set(stringList(protocol.trace_names, `${filename}.a2a.trace_names`));
-      const clientOnlyTraces = new Set(stringList(protocol.client_only_traces, `${filename}.a2a.client_only_traces`));
-      const serverOnlyTraces = new Set(stringList(protocol.server_only_traces ?? [], `${filename}.a2a.server_only_traces`));
-      if (![message, stream, streamEvent, streamError, streamNegotiation].every((name) => traceNames.has(name))
+      if (Object.keys(traceSection).length !== 1) throw new Error("A2A protocol must be the only trace entry at " + tracePath);
+      const protocolPath = tracePath + ".a2a";
+      const protocol = mapping(traceSection.a2a, protocolPath);
+      const specialPath = protocolPath + ".special_traces";
+      const special = mapping(protocol.special_traces, specialPath);
+      const message = stringValue(special.message, specialPath + ".message");
+      const stream = stringValue(special.stream, specialPath + ".stream");
+      const streamEvent = stringValue(special.stream_event, specialPath + ".stream_event");
+      const streamError = stringValue(special.stream_error, specialPath + ".stream_error");
+      const subscribeEvent = stringValue(special.subscribe_event, specialPath + ".subscribe_event");
+      const subscribeEnd = stringValue(special.subscribe_end, specialPath + ".subscribe_end");
+      const traceNames = new Set(stringList(protocol.trace_names, protocolPath + ".trace_names"));
+      const clientOnlyTraces = new Set(stringList(protocol.client_only_traces, protocolPath + ".client_only_traces"));
+      const serverOnlyTraces = new Set(stringList(protocol.server_only_traces ?? [], protocolPath + ".server_only_traces"));
+      if (![message, stream, streamEvent, streamError, subscribeEvent, subscribeEnd].every((name) => traceNames.has(name))
         || [...clientOnlyTraces].some((name) => !traceNames.has(name))
         || [...serverOnlyTraces].some((name) => !traceNames.has(name) || clientOnlyTraces.has(name))) {
-        throw new Error(`A2A special traces must be listed at ${filename}.a2a`);
+        throw new Error("A2A special traces must be listed at " + protocolPath);
       }
       a2a = Object.freeze({
-        attributePrefix: stringValue(protocol.attribute_prefix, `${filename}.a2a.attribute_prefix`),
+        attributePrefix: stringValue(protocol.attribute_prefix, protocolPath + ".attribute_prefix"),
         message,
         stream,
         streamEvent,
         streamError,
-        streamNegotiation,
+        subscribeEvent,
+        subscribeEnd,
         traceNames,
         clientOnlyTraces,
         serverOnlyTraces,
-        span: signal(protocol.span_attributes, `${filename}.a2a.span_attributes`),
-        streamEventSpan: signal(protocol.stream_event_attributes, `${filename}.a2a.stream_event_attributes`),
-        streamNegotiationSpan: signal(protocol.stream_negotiation_attributes, `${filename}.a2a.stream_negotiation_attributes`, "negotiation-t"),
+        span: signal(protocol.span_attributes, protocolPath + ".span_attributes"),
+        streamEventSpan: signal(protocol.stream_event_attributes, protocolPath + ".stream_event_attributes"),
       });
+    } else {
+      loadNamedSignals(traceSection, tracePath, traces);
+    }
+
+    const logPath = filename + ".logs";
+    const logSection = mapping(root.logs ?? {}, logPath);
+    for (const [key, raw] of Object.entries(logSection)) {
+      const itemPath = logPath + "." + key;
+      const item = mapping(raw, itemPath);
+      if (Object.hasOwn(item, "attributes")) {
+        loadNamedSignals({ [key]: raw }, logPath, namedLogs);
+      } else {
+        if (key !== "message") throw new Error("A named log requires attributes at " + itemPath);
+        if (messageLog !== undefined) throw new Error("Duplicate message log configuration");
+        messageLog = stringValue(item.name, itemPath + ".name");
+      }
     }
   }
   if (!a2a) throw new Error("Missing A2A protocol configuration");
+  if (!messageLog) throw new Error("Missing message log configuration");
   return Object.freeze({
     attributes,
     metrics,
     spans,
     logs,
     versions,
+    messageLog,
     a2a,
     namedTrace: (name: string) => findNamed(traces, name),
     namedLog: (name: string) => findNamed(namedLogs, name),

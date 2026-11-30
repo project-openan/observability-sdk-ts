@@ -27,24 +27,34 @@ const workflow = {
   "workflow.status": "running",
   "workflow.session_id": "session-001",
 };
-const workflowSpan = observe.trace("a2at.workflow", SignalKind.INTERNAL, workflow);
+const workflowSpan = observe.trace("workflow", SignalKind.INTERNAL, workflow);
 
 await workflowSpan.makeCurrent(async () => {
-  const step = observe.trace("a2at.step.collect", SignalKind.INTERNAL, {
-    "workflow.step": "collect",
-    "workflow.step.index": 1,
+  const step = observe.trace("step.collect", SignalKind.INTERNAL, {
+    "workflow.step.name": "collect",
+    "workflow.step.id": "collect-1",
     "workflow.step.status": "completed",
     "workflow.step.owner_agent": "collector-agent",
   });
+  observe.metric("step.duration", 50, { "workflow.step.status": "success", "gen_ai.agent.name": "collector-agent" }, step);
+  observe.metric("step.count", 1, { "workflow.step.status": "success", "gen_ai.agent.name": "collector-agent" }, step);
+  observe.log("step", LogSeverity.INFO, "Step completed", {
+    "workflow.step.name": "collect",
+    "workflow.step.id": "collect-1",
+    "workflow.step.status": "completed",
+    "workflow.step.owner_agent": "collector-agent",
+  }, { span: step });
   step.ok();
   step.end();
 
-  observe.metric("workflow.duration", 42, { "workflow.type": "fault-diagnosis", "workflow.status": "completed" });
-  observe.log("gen_ai.agent.a2at.workflow", LogSeverity.INFO, "Workflow completed", {
+  const workflowMetricAttributes = { "workflow.type": "fault-diagnosis", "workflow.status": "completed" };
+  observe.metric("workflow.duration", 42, workflowMetricAttributes, workflowSpan);
+  observe.metric("workflow.count", 1, workflowMetricAttributes, workflowSpan);
+  observe.log("workflow", LogSeverity.INFO, "Workflow completed", {
     ...workflow,
     "workflow.status": "completed",
     "business.domain": "network-operations",
-  });
+  }, { span: workflowSpan });
   workflowSpan.ok();
 });
 
