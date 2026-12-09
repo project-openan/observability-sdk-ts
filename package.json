@@ -25,6 +25,7 @@
     "build": "tsc -p tsconfig.json && node scripts/copy-configs.mjs",
     "prepack": "npm run build",
     "typecheck": "tsc --noEmit -p tsconfig.json",
+    "test:identity": "npm run build && node scripts/test-instance-identity.mjs",
     "typecheck:examples": "tsc --noEmit -p tsconfig.examples.json"
   },
   "repository": {

@@ -1,3 +1,22 @@
+/*
+ * Copyright (c) 2026 Huawei Technologies Co., Ltd.
+ * All Rights Reserved.
+ *
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ *    Licensed under the Apache License, Version 2.0 (the License); you may
+ *    not use this file except in compliance with the License. You may obtain
+ *    a copy of the License at
+ *
+ *         http://www.apache.org/licenses/LICENSE-2.0
+ *
+ *    Unless required by applicable law or agreed to in writing, software
+ *    distributed under the License is distributed on an AS IS BASIS, WITHOUT
+ *    WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied. See the
+ *    License for the specific language governing permissions and limitations
+ *    under the License.
+ */
+
 import { credentials, Metadata } from "@grpc/grpc-js";
 import { context } from "@opentelemetry/api";
 import { OTLPLogExporter as GrpcLogExporter } from "@opentelemetry/exporter-logs-otlp-grpc";
@@ -24,7 +43,8 @@ import {
   type ResourceMetrics,
   type InstrumentType,
 } from "@opentelemetry/sdk-metrics";
-import { defaultResource, resourceFromAttributes } from "@opentelemetry/resources";
+import { defaultResource, detectResources, envDetector, resourceFromAttributes } from "@opentelemetry/resources";
+import { randomUUID } from "node:crypto";
 import {
   BatchSpanProcessor,
   TracerProvider,
@@ -248,7 +268,13 @@ export class ObservabilitySdk {
     this.spanExporter = new SwitchingSpanExporter(exporters.traces, this.failures);
     this.metricExporter = new SwitchingMetricExporter(exporters.metrics, this.failures);
     this.logExporter = new SwitchingLogExporter(exporters.logs, this.failures);
-    const resource = defaultResource().merge(resourceFromAttributes({ "service.name": config.serviceName }));
+    const detected = detectResources({ detectors: [envDetector] });
+    const suppliedId = detected.attributes["service.instance.id"];
+    const instanceId = typeof suppliedId === "string" && suppliedId.trim() && suppliedId.length <= 200
+      ? suppliedId : randomUUID();
+    const resource = defaultResource().merge(detected).merge(resourceFromAttributes({
+      "service.name": config.serviceName, "service.instance.id": instanceId,
+    }));
     this.traceProvider = new TracerProvider({
       resource,
       spanProcessors: [new BatchSpanProcessor({
