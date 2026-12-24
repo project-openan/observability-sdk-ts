@@ -27,6 +27,10 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test:identity": "npm run build && node scripts/test-instance-identity.mjs",
     "test": "npm run build && node --test test/*.test.mjs",
+    "test:collector": "npm run build && node scripts/collector-smoke.mjs",
+    "test:security": "npm run build && node scripts/security-smoke.mjs",
+    "test:a2a": "npm run build && npm --prefix a2a run build && node a2a/scripts/a2a-transport-smoke.mjs",
+    "test:integration": "npm run test:collector && npm run test:security && npm run test:a2a",
     "typecheck:examples": "tsc --noEmit -p tsconfig.examples.json"
   },
   "repository": {

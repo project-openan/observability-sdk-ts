@@ -1,0 +1,61 @@
+# Local OpenTelemetry Collector configuration for OpenAN SDK integration testing.
+#
+# This is the plaintext OTLP HTTP/gRPC setup used by `npm run test:collector`
+# (the smoke script generates its own config with per-signal file exporters;
+# this file is a ready-to-run example for manual experiments).
+#
+# Run the core distribution with Docker:
+#
+#   mkdir -p otel-out
+#   docker run --rm --name openan-otel \
+#     -p 127.0.0.1:4317:4317 -p 127.0.0.1:4318:4318 \
+#     -v "$PWD/examples/collector/collector-config.yaml:/etc/otelcol/config.yaml:ro" \
+#     -v "$PWD/otel-out:/out" \
+#     otel/opentelemetry-collector:0.139.0 --config=/etc/otelcol/config.yaml
+#
+# Point the SDK at it:
+#
+#   ObservabilitySdk.start({
+#     serviceName: "my-service",
+#     endpoint: "http://localhost:4318",
+#     protocol: "http/protobuf",
+#   });
+#
+# Exported spans, metrics, and log records are appended as JSON lines to
+# `/out/otel-signals.json` (mounted to `./otel-out/otel-signals.json`) and are
+# also printed by the debug exporter. The `file` exporter is available in the
+# `otel/opentelemetry-collector:0.139.0` image used by the smoke tests;
+# `flush_interval` keeps output latency low for local tests.
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+      http:
+        endpoint: 0.0.0.0:4318
+
+processors:
+  batch: {}
+
+exporters:
+  debug:
+    verbosity: basic
+  file:
+    path: /out/otel-signals.json
+    flush_interval: 100ms
+
+service:
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [debug, file]
+    metrics:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [debug, file]
+    logs:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [debug, file]

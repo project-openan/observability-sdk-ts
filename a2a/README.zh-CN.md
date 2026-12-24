@@ -259,11 +259,17 @@ npm install --no-package-lock
 npm run build        # 按需下载/构建固定提交的官方 SDK，然后执行 tsc
 npm run typecheck
 npm test             # 构建后执行 node --test test/*.test.mjs
+npm run test:transport  # 构建后用真实 Express 服务端 + 官方 Client 经回环 HTTP 驱动
 ```
 
 不提交 `package-lock.json`、`node_modules`、`dist`、`.cache`。测试使用真实的
 官方 `Client`（自定义 fake `Transport`）与真实的
 `DefaultRequestHandler`/`ServerCallContext`，配内存 OTel exporter。
+`npm run test:transport` 是可选冒烟测试（根目录的 `npm run test:a2a` 也会运行它）：
+它用官方 agent-card、JSON-RPC 与 REST handler 启动真实 Express 服务端，并由官方
+`ClientFactory`/`Client` 经回环 HTTP 驱动。它断言 JSON-RPC 一元与流式响应、
+HTTP+JSON 一元响应、W3C `traceparent` 从客户端到服务端 Span 的传播、流式事件
+Span 以及客户端耗时指标，不需要 Docker 或外部网络。
 
 ## 许可证
 

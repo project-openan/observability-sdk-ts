@@ -296,11 +296,19 @@ npm install --no-package-lock
 npm run build        # downloads/builds the pinned official SDK if needed, then tsc
 npm run typecheck
 npm test             # builds, then node --test test/*.test.mjs
+npm run test:transport  # builds, then real Express server + official Client over loopback HTTP
 ```
 
 No `package-lock.json`, `node_modules`, `dist` or `.cache` content is committed.
 The tests use the real official `Client` (with a fake `Transport`) and the real
 `DefaultRequestHandler`/`ServerCallContext` with in-memory OTel exporters.
+`npm run test:transport` is an opt-in smoke test (also run by the root
+`npm run test:a2a`): it starts a real Express server with the official
+agent-card, JSON-RPC, and REST handlers and drives it with the official
+`ClientFactory`/`Client` over loopback HTTP. It asserts JSON-RPC unary and
+streaming responses, an HTTP+JSON unary response, W3C `traceparent`
+propagation from client to server spans, streaming event spans, and client
+duration metrics. It needs no Docker or external network.
 
 ## License
 
