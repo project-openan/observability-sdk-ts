@@ -33,6 +33,7 @@ import {
 } from "openan-observability-sdk";
 import {
   eventAttributes,
+  inheritedServerEventAttributes,
   isStreamingOperation,
   isSupportedOperation,
   normalizeTraceHeaders,
@@ -82,12 +83,15 @@ interface CallState {
   readonly startedAt: number;
   readonly streaming: boolean;
   readonly provided: Readonly<Record<string, unknown>>;
+  readonly acceptedAttributes: Readonly<Record<string, unknown>>;
   lastEvent: unknown;
+  sawDone: boolean;
   finished: boolean;
 }
 
 const CLIENT_DURATION_METRIC = "gen_ai.client.operation.duration";
 const STREAMING_DURATION_METRIC = "gen_ai.agent.a2a.streaming.duration";
+const CANCELLATION_ERROR_TYPE = "CancellationException";
 const WARNING_PREFIX = "OpenAN A2A observability: ";
 
 /**
@@ -113,11 +117,11 @@ export class OpenanA2APlugin implements A2APlugin {
     if (!this.observe.isEnabled() || this.clientCalls.has(request.options)) return;
     const operation = request.method;
     const { base, extra } = this.describe(operation, request.payload, "client");
-    const span = startSpan(this.observe, operation, SignalKind.CLIENT, base, extra);
+    const { span, attributes } = startSpan(this.observe, operation, SignalKind.CLIENT, base, extra);
     if (!span.valid) return;
     this.clientCalls.set(
       request.options,
-      this.newState(operation, "client", request.payload, span, extra),
+      this.newState(operation, "client", request.payload, span, extra, attributes),
     );
     // Work on a copy so the caller's service parameters object is not mutated.
     const headers: Record<string, string> = { ...(request.options.serviceParameters ?? {}) };
@@ -167,19 +171,20 @@ export class OpenanA2APlugin implements A2APlugin {
       warn(`failed to extract trace context for ${operation}; starting a root span`, error);
     }
     const { base, extra } = this.describe(operation, request.payload, "server");
-    const span = context.with(parent, () =>
+    const { span, attributes } = context.with(parent, () =>
       startSpan(this.observe, operation, SignalKind.SERVER, base, extra),
     );
     if (!span.valid) return;
     this.serverCalls.set(
       request.context,
-      this.newState(operation, "server", request.payload, span, extra),
+      this.newState(operation, "server", request.payload, span, extra, attributes),
     );
   }
 
   aroundHandlerRun<T>(request: ServerRequest, next: () => T): T {
     const state = this.serverCalls.get(request.context);
-    return state === undefined ? next() : state.span.makeCurrent(() => next());
+    if (state === undefined) return next();
+    return state.span.makeCurrent(() => observeNextResult(state, next()));
   }
 
   afterHandlerRun(response: ServerResponse): void {
@@ -239,6 +244,7 @@ export class OpenanA2APlugin implements A2APlugin {
     payload: unknown,
     span: ObservationSpan,
     provided: Readonly<Record<string, unknown>>,
+    acceptedAttributes: Readonly<Record<string, unknown>>,
   ): CallState {
     return {
       operation,
@@ -248,7 +254,9 @@ export class OpenanA2APlugin implements A2APlugin {
       startedAt: performance.now(),
       streaming: isStreamingOperation(operation),
       provided,
+      acceptedAttributes,
       lastEvent: undefined,
+      sawDone: false,
       finished: false,
     };
   }
@@ -272,9 +280,13 @@ export class OpenanA2APlugin implements A2APlugin {
   private observeEvent(state: CallState, event: unknown): void {
     const name = `${state.operation}-event`;
     const kind = state.side === "client" ? SignalKind.CLIENT : SignalKind.SERVER;
-    const base = eventAttributes(state.operation, event);
+    const eventBase = eventAttributes(state.operation, event);
+    const base =
+      state.side === "server"
+        ? { ...inheritedServerEventAttributes(state.acceptedAttributes), ...eventBase }
+        : eventBase;
     const extra = providerEventAttributes(state.operation, state.provided);
-    const span = startSpan(this.observe, name, kind, base, extra, state.span);
+    const { span } = startSpan(this.observe, name, kind, base, extra, state.span);
     if (!span.valid) return;
     this.notify(name, state.payload, event, span);
     span.ok();
@@ -282,8 +294,17 @@ export class OpenanA2APlugin implements A2APlugin {
   }
 
   private finish(state: CallState, payload: unknown, error: unknown): void {
-    const failed = error !== undefined;
-    const type = failed ? errorType(error) : undefined;
+    // A SERVER stream that closes without ever seeing the iterator's done
+    // result was stopped by its consumer; the official after hook reports no
+    // error in that case, so synthesize the Java adapter's cancellation.
+    const cancelled =
+      state.side === "server" && state.streaming && error === undefined && !state.sawDone;
+    const failed = error !== undefined || cancelled;
+    const type = cancelled
+      ? CANCELLATION_ERROR_TYPE
+      : error !== undefined
+        ? errorType(error)
+        : undefined;
     const kind = state.side === "client" ? SignalKind.CLIENT : SignalKind.SERVER;
     let endSpan: ObservationSpan | undefined;
     try {
@@ -304,8 +325,8 @@ export class OpenanA2APlugin implements A2APlugin {
         endSpan?.attributes({ "error.type": type });
         state.span.attributes({ "error.type": type });
       }
-      if (endSpan !== undefined) applyOutcome(endSpan, error);
-      applyOutcome(state.span, error);
+      if (endSpan !== undefined) applyOutcome(endSpan, error, failed);
+      applyOutcome(state.span, error, failed);
       if (state.side === "client") this.recordDuration(state, type);
     } finally {
       endSpan?.close();
@@ -349,6 +370,11 @@ export function createA2APlugin(
   return new OpenanA2APlugin(observe, options);
 }
 
+interface StartedSpan {
+  readonly span: ObservationSpan;
+  readonly attributes: Readonly<Record<string, unknown>>;
+}
+
 /**
  * Creates a span with provider attributes and falls back to the protocol-only
  * attributes when the core rejects the merged set. `base` wins over `extra`;
@@ -361,18 +387,21 @@ function startSpan(
   base: Readonly<Record<string, unknown>>,
   extra: Readonly<Record<string, unknown>>,
   parent?: ObservationSpan,
-): ObservationSpan {
-  if (!observe.isEnabled()) return observe.trace(name, kind, base, parent);
+): StartedSpan {
+  if (!observe.isEnabled()) {
+    return { span: observe.trace(name, kind, base, parent), attributes: base };
+  }
   if (Object.keys(extra).length > 0) {
-    const span = observe.trace(name, kind, { ...extra, ...base }, parent);
-    if (span.valid) return span;
+    const attributes = { ...extra, ...base };
+    const span = observe.trace(name, kind, attributes, parent);
+    if (span.valid) return { span, attributes };
     warn(`attributes were rejected for ${name}; using protocol attributes only`);
   }
-  return observe.trace(name, kind, base, parent);
+  return { span: observe.trace(name, kind, base, parent), attributes: base };
 }
 
-function applyOutcome(span: ObservationSpan, error: unknown): void {
-  if (error === undefined) {
+function applyOutcome(span: ObservationSpan, error: unknown, failed: boolean): void {
+  if (!failed) {
     span.ok();
     return;
   }
@@ -381,6 +410,36 @@ function applyOutcome(span: ObservationSpan, error: unknown): void {
   } else {
     span.error();
   }
+}
+
+/**
+ * Tracks the official stream loop's `{ done: true }` result. Without it a
+ * SERVER stream final callback means the consumer stopped early.
+ */
+function observeNextResult<T>(state: CallState, result: T): T {
+  if (isPromiseLike(result)) {
+    Promise.resolve(result).then(
+      (value) => {
+        if (isIteratorDone(value)) state.sawDone = true;
+      },
+      () => undefined,
+    );
+  } else if (isIteratorDone(result)) {
+    state.sawDone = true;
+  }
+  return result;
+}
+
+function isPromiseLike(value: unknown): value is PromiseLike<unknown> {
+  return (
+    value !== null &&
+    (typeof value === "object" || typeof value === "function") &&
+    typeof (value as { then?: unknown }).then === "function"
+  );
+}
+
+function isIteratorDone(value: unknown): boolean {
+  return typeof value === "object" && value !== null && (value as { done?: unknown }).done === true;
 }
 
 /** Low-cardinality error type: the error class name, or the non-object kind. */

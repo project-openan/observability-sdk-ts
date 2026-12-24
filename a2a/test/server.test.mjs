@@ -224,6 +224,9 @@ test("server SendStreamingMessage records task, status and artifact event childr
   assert.equal(main.parentSpanContext?.spanId, REMOTE_SPAN_ID);
   assert.equal(main.attributes[OPERATION], "SendStreamingMessage");
   assert.equal(main.attributes[A2A + "task_id"], undefined);
+  assert.equal(main.attributes[A2A + "message_id"], "m1");
+  assert.equal(main.attributes[A2A + "role"], "user");
+  assert.equal(main.attributes[A2A + "extensions"], "https://example.test/ext/task-t");
   assert.equal(main.status.code, SpanStatusCode.OK);
   assert.equal(end.kind, SpanKind.SERVER);
   assert.equal(end.parentSpanContext?.spanId, mainId);
@@ -247,6 +250,11 @@ test("server SendStreamingMessage records task, status and artifact event childr
     assert.equal(span.attributes[OPERATION], "SendStreamingMessage");
     assert.equal(span.attributes[A2A + "task_id"], executor.taskId);
     assert.equal(span.attributes[A2A + "context_id"], executor.contextId);
+    // SERVER event spans inherit recorded parent-call attributes from the
+    // Java adapter's COMMON set, including values absent from the event.
+    assert.equal(span.attributes[A2A + "message_id"], "m1");
+    assert.equal(span.attributes[A2A + "role"], "user");
+    assert.equal(span.attributes[A2A + "extensions"], "https://example.test/ext/task-t");
     assert.equal(span.status.code, SpanStatusCode.OK);
   }
   assert.equal(executor.executorSpanId, mainId);
@@ -285,7 +293,7 @@ test("server streaming error marks the main and end spans ERROR with error.type"
   assert.equal((await h.metrics()).length, 0);
 });
 
-test("stopping a server stream early still closes the event, end and main spans", async (t) => {
+test("stopping a server stream early closes the spans as a cancellation", async (t) => {
   const h = createHarness();
   t.after(() => h.close());
   const executor = new StreamingExecutor();
@@ -303,8 +311,13 @@ test("stopping a server stream early still closes the event, end and main spans"
   const eventSpans = spanNamed(spans, "SendStreamingMessage-event");
   assert.equal(eventSpans.length, 1);
   assert.equal(spans.length, 3);
-  assert.equal(main.status.code, SpanStatusCode.OK);
-  assert.equal(end.status.code, SpanStatusCode.OK);
+  assert.equal(eventSpans[0].status.code, SpanStatusCode.OK);
+  assert.equal(main.status.code, SpanStatusCode.ERROR);
+  assert.equal(end.status.code, SpanStatusCode.ERROR);
+  assert.equal(main.attributes["error.type"], "CancellationException");
+  assert.equal(end.attributes["error.type"], "CancellationException");
+  assert.equal(main.events.some((event) => event.name === "exception"), false);
+  assert.equal(end.events.some((event) => event.name === "exception"), false);
   assert.equal(end.parentSpanContext?.spanId, main.spanContext().spanId);
   assert.equal((await h.metrics()).length, 0);
   assert.equal(trace.getSpan(context.active()), undefined);

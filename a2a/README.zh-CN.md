@@ -159,7 +159,9 @@ const handler = new DefaultRequestHandler(
   结束子 Span 带 `operation.name` 与可选的 `error.type`。成功时主 Span 与结束
   子 Span 均为 OK；失败时均为 ERROR，`error.type` 取错误类名（非 Error 取
   `typeof`）。`Error` 实例会传给 `ObservationSpan.error(error)`（附带
-  `exception` 事件），非 Error 只设置 ERROR 状态。
+  `exception` 事件），非 Error 只设置 ERROR 状态。服务端流在消费者拉取到
+  最终 done 结果前停止时，即使官方 `after` 钩子不带错误，也按取消处理；
+  见下文。
 - 请求属性只包含协议标识：`task_id`、`context_id`、`message_id`、`role`、
   `parts.number`、`extensions`、`config_id`、`operation.name`。不读取、不记录
   消息正文、metadata、tenant。
@@ -168,6 +170,15 @@ const handler = new DefaultRequestHandler(
   `StreamError`）、task/context/message 标识、`role`、`parts.number`、
   `task.status.state`（如 `working`、`input_required`）、`artifact.name`、
   `artifact.append`、`artifact.last_chunk`，只写入事件中实际存在的字段。
+- CLIENT 事件子 Span 不继承主 Span 属性。SERVER 事件子 Span 先继承主 Span
+  在 Java 适配器 COMMON 集合内、已被记录且核心目录允许的属性（`operation.name`、task/context/
+  message 标识、`role`、`extensions`、`parts.number`、`config_id`、`request`、
+  `response`、`error.type`、token 用量、`transport`、`protocol.version` 以及
+  允许的 provider/agent 标识），再合并事件自身映射的属性，事件属性优先。
+  `gen_ai.agent.name` 与 `gen_ai.response.model` 因核心目录中没有对应属性
+  定义而省略。除 `extension.name` 外的扩展字段不会继承；额外提供给事件的
+  provider 属性仍遵循事件白名单；已记录在主 Span 上的 provider 属性随上述
+  继承集合带入。
 - `src/mapping.ts` 镜像了核心 1.0.0 目录中 A2A 属性的允许集合；升级核心时需
   同步更新 `src/config/a2at.yaml` 与这些集合。
 
@@ -187,8 +198,13 @@ const handler = new DefaultRequestHandler(
 - `aroundClientRequest` / `aroundHandlerRun` 在 `span.makeCurrent(...)` 内执行
   `next()`；主 Span 只在 `before`/`after` 创建和结束，不在 `around` 中创建。
   回调返回后调用方的 active context 恢复。
-- 提前停止流（消费者不再 `next()`）时官方 `after` 收到的是无错误结束：Span
-  仍会关闭并标记 OK。抛错则主 Span 与结束子 Span 标记 ERROR。
+- 提前停止**客户端**流（消费者不再 `next()` 或调用 `return()`）时官方
+  `after` 收到的是无错误结束：事件、结束与主 Span 仍会关闭并标记 OK，
+  时长 Metric 也不带 `error.type`。提前停止**服务端**流、且消费者在拉取到
+  最终 done 结果前停止时，按取消处理：已关闭的事件 Span 保持 OK，结束与
+  主 Span 标记 ERROR，`error.type=CancellationException`，不附带 `exception`
+  事件。抛错或传输层流失败按正常错误规则将结束与主 Span 标记 ERROR；
+  服务端流完整拉取到 done 结果时为 OK。
 
 ### `attributeProvider`
 
@@ -203,7 +219,8 @@ attributeProvider?: (
 每次调用在主 Span 创建前调用一次，参数为操作名（`SendMessage` 等）、请求负载
 与侧别。返回值合并进主 Span，并在核心目录允许时合并进 `-event` 子 Span
 （`SendStreamingMessage-event` 只额外接受 `extension.name`）。冲突时协议基础
-属性优先。`-end` 子 Span 不接收 provider 属性。
+属性优先。`-end` 子 Span 不接收 provider 属性。SERVER 事件子 Span 还会继承
+上述主 Span 已记录的协议/核心属性。
 
 扩展属性只在核心允许处生效：`SendMessage`/`SendStreamingMessage` 主 Span 可带
 `task-t`、`negotiation-t`、`notification-t`、`authorization-t` 之一及其白名单

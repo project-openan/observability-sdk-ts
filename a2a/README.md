@@ -174,7 +174,9 @@ Properties:
   and, on failure, `error.type`; on success both the end span and the main span
   are marked OK, on failure both are marked ERROR. `Error` instances are passed
   to `ObservationSpan.error(error)` (which adds an `exception` event); other
-  thrown values only set the ERROR status.
+  thrown values only set the ERROR status. A SERVER stream that is stopped
+  before its consumer pulls the final done result is treated as cancellation
+  even though the official `after` hook reports no error; see below.
 - Request attributes are protocol identity fields only: `task_id`,
   `context_id`, `message_id`, `role`, `parts.number`, `extensions`,
   `config_id`, and `operation.name`. Message text, metadata and tenant values
@@ -185,6 +187,17 @@ Properties:
   `parts.number`, `task.status.state` (for example `working`,
   `input_required`), `artifact.name`, `artifact.append`,
   `artifact.last_chunk`. Only attributes present on the event are added.
+- CLIENT event children inherit no main-span attributes. SERVER event children
+  inherit the recorded main-span attributes in the portable subset of the Java adapter's common set
+  (`operation.name`, task/context/message identity, `role`, `extensions`,
+  `parts.number`, `config_id`, `request`, `response`, `error.type`, token
+  usage, `transport`, `protocol.version`, and allowed provider/agent
+  identifiers), then apply the event's own mapped attributes, which win.
+  `gen_ai.agent.name` and `gen_ai.response.model` are omitted because this
+  core catalog has no attribute definitions for them. Extension-specific
+  fields other than `extension.name` are not inherited. Additional provider
+  attributes on an event still follow the event whitelist; provider attributes
+  already recorded on the main span are inherited through the common set.
 - The core catalog's A2A whitelists are mirrored in
   `src/mapping.ts` (core version 1.0.0). Unknown provider attributes are never
   passed to the core; update those sets together with
@@ -210,10 +223,15 @@ Properties:
   `span.makeCurrent(...)`; the spans are created and finished in `before` /
   `after`, never inside `around`. The caller's active context is restored when
   the callback returns.
-- Early stopping a stream (consumer stops calling `next()`) reaches the
-  official `after` hook with no error: the spans are still ended and marked OK.
-  A thrown error marks the end and main spans ERROR. A transport-level stream
-  failure after some events is therefore reported as ERROR.
+- Early stopping a **client** stream (consumer stops calling `next()` or calls
+  `return()`) reaches the official `after` hook with no error: the event,
+  end and main spans are still ended and marked OK, with no `error.type` on
+  the duration metrics. Early stopping a **server** stream before the
+  consumer pulls the final done result is a cancellation: event spans already
+  closed remain OK, while the end and main spans are marked ERROR with
+  `error.type=CancellationException` and no `exception` event. A thrown error
+  or transport-level stream failure marks the end and main spans ERROR using
+  the normal error rules. A server stream that reaches its done result is OK.
 
 ### `attributeProvider`
 
@@ -230,7 +248,8 @@ Called once per call, before the main span is created, with the operation name
 are merged into the request span and, where the core catalog allows, into the
 `-event` child spans (`SendStreamingMessage-event` accepts only the additional
 `extension.name`). Base protocol attributes win on conflicts. `-end` spans do
-not receive provider attributes.
+not receive provider attributes. SERVER event children additionally inherit
+the main span's recorded protocol/core attributes described above.
 
 Extension attributes are accepted only where the core accepts them:
 `SendMessage` and `SendStreamingMessage` request spans accept one of

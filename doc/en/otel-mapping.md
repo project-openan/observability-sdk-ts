@@ -64,7 +64,7 @@ The SDK creates its tracer, meter, and logger with the instrumentation scope nam
 
 - The SDK passes the span or context to the OpenTelemetry JS Metrics API when recording a metric. The current OpenTelemetry JS Metrics SDK accepts that context but does not export exemplars. Java can export exemplars; this is a JavaScript SDK platform limitation, not a signal-definition change. Do not promise metric-to-trace exemplar links in the TypeScript SDK.
 - Log correlation through an explicit span/context and trace propagation through W3C headers are separate from exemplar export and work as described above.
-- Java-only adapter modules (`observability-sdk-a2a-java`, `observability-sdk-log4j2`) are not ported. Use `enrichA2ASpan`, `borrowA2ASpan`, `A2AStreamCancellation`, and the provider getters for external implementations.
+- Java's `observability-sdk-log4j2` appender is not ported. The optional `a2a/` package provides the A2A adapter built on the official `@a2a-js/sdk` plugin API; see [A2A integration](a2a-integration.md). The core also exports `enrichA2ASpan`, `borrowA2ASpan`, `A2AStreamCancellation`, and provider getters for external implementations.
 - The SDK does not replace the application's global tracer, meter, or logger providers. It installs the OpenTelemetry asynchronous context manager only when none is already registered.
 
 See [Operations](operations.md) for delivery verification and [Configuration](configuration.md) for export settings.

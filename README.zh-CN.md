@@ -23,7 +23,7 @@ OpenAN TypeScript 可观测性 SDK 用于记录 A2A/A2A-T、Workflow 和 Agent �
 - [src/config](src/config) 下的三个 YAML 文件与 Java v1.0.0 中文资源逐字节一致（`a2at.yaml`、`agent.yaml`、`workflow.yaml`，版本 `1.0.0`）。
 - 属性校验与转换、脱敏、A2A 载荷策略、诊断 reason、Metric 维度、配置解析、实例标识、运行时生命周期、Histogram View 与 Exporter 替换均对齐 Java 核心行为。
 - SDK 创建的 Trace、Metric 与 Log 使用与 Java 一致的 `a2at.observability` Instrumentation Scope 名称。
-- **不移植** Java 专用适配模块（`observability-sdk-a2a-java` 和 `observability-sdk-log4j2`）到核心。仓库内可选包 `openan-observability-sdk-a2a`（见 [A2A 集成指南](doc/zh/A2A集成指南.md)）通过官方 A2A JavaScript SDK 的 `A2APlugin` 钩子进行观测，核心不依赖 A2A。核心中面向其他外部 OpenTelemetry/A2A 实现的可移植能力通过 `enrichA2ASpan`、`borrowA2ASpan`、`A2AStreamCancellation` 与低层 Provider getter 提供。
+- Java 的 `observability-sdk-log4j2` Appender 与 Java 专用 A2A 适配模块（`observability-sdk-a2a-java`）**不移植**到核心。仓库内可选包 `openan-observability-sdk-a2a`（见 [A2A 集成指南](doc/zh/A2A集成指南.md)）通过官方 A2A JavaScript SDK 的 `A2APlugin` 钩子进行观测，核心不依赖 A2A。核心中面向其他外部 OpenTelemetry/A2A 实现的可移植能力通过 `enrichA2ASpan`、`borrowA2ASpan`、`A2AStreamCancellation` 与低层 Provider getter 提供。
 - 行为对齐不等于源码级复刻。TypeScript 使用 Promise 生命周期、普通配置对象与基于回调的上下文作用域；当前 OpenTelemetry JS Metrics SDK 不导出 exemplars。移植 Java 代码前，请先阅读 [Java 到 TypeScript 的 API 映射](doc/zh/API参考.md) 及其中列出的已知限制。
 
 ## 信号范围

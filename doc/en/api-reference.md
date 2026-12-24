@@ -4,7 +4,7 @@
 
 ## Compatibility
 
-The TypeScript SDK targets behavioral parity with the Java core SDK v1.0.0. Signal definitions are the byte-identical Java `observability/zh/*.yaml` files (`a2at`, `agent`, `workflow`, version `1.0.0`). SDK-created traces, metrics, and logs use the `a2at.observability` instrumentation scope name. Java-specific adapter modules (`observability-sdk-a2a-java`, `observability-sdk-log4j2`) are not part of this package. The exported API keeps TypeScript names; it is not a source-level clone of Java. See the [Java to TypeScript API mapping](#java-to-typescript-api-mapping) for idiom differences and [Known limitations](#known-limitations) for capabilities that differ.
+The TypeScript SDK targets behavioral parity with the Java core SDK v1.0.0. Signal definitions are the byte-identical Java `observability/zh/*.yaml` files (`a2at`, `agent`, `workflow`, version `1.0.0`). SDK-created traces, metrics, and logs use the `a2at.observability` instrumentation scope name. Java's `observability-sdk-a2a-java` adapter modules and `observability-sdk-log4j2` appender are outside this package; see the optional [A2A adapter](#a2a-adapter). The exported API keeps TypeScript names; it is not a source-level clone of Java. See the [Java to TypeScript API mapping](#java-to-typescript-api-mapping) for idiom differences and [Known limitations](#known-limitations) for capabilities that differ.
 
 ## Start and manage the SDK
 
@@ -199,7 +199,7 @@ The table maps common Java SDK idioms to TypeScript. It is a usage guide, not a 
 ## Known limitations
 
 - The current OpenTelemetry JS Metrics SDK accepts a context on metric recording but does not export exemplars. The Java SDK can export exemplars.
-- Java-only adapter modules are not part of the core; use the low-level A2A APIs and provider getters with external implementations, or the optional [A2A adapter](#a2a-adapter) for the official JavaScript SDK hooks.
+- Java's `observability-sdk-log4j2` appender and the Java-specific `observability-sdk-a2a-java` adapter modules are not part of the core. Use the low-level A2A APIs and provider getters with external implementations, or the optional [A2A adapter](#a2a-adapter) for the official JavaScript SDK hooks.
 - The SDK does not replace the application's global tracer, meter, or logger providers. It installs the OpenTelemetry asynchronous context manager only when none is already registered.
 - Very large timer values are clamped to the Node.js timer range for batch processors and the periodic metric reader.
 - TypeScript uses promises and callbacks instead of Java's `CompletableResultCode`, `Scope`, and `AutoCloseable`; see the mapping table above.

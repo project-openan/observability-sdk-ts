@@ -104,6 +104,33 @@ export const A2A_STREAM_EVENT_ATTRIBUTES: ReadonlySet<string> = new Set([
   "usage.output_tokens",
 ]);
 
+/**
+ * Parent-call attributes copied into SERVER stream-event spans, mirroring the
+ * Java adapter's COMMON whitelist. `gen_ai.agent.name` and
+ * `gen_ai.response.model` are omitted for the same reason as on call spans.
+ */
+const A2A_SERVER_EVENT_PARENT_ATTRIBUTES: ReadonlySet<string> = new Set([
+  "operation.name",
+  "task_id",
+  "context_id",
+  "message_id",
+  "role",
+  "extensions",
+  "parts.number",
+  "config_id",
+  "request",
+  "response",
+  "error.type",
+  "gen_ai.provider.name",
+  "gen_ai.operation.name",
+  "gen_ai.agent.id",
+  "gen_ai.agent.version",
+  "transport",
+  "protocol.version",
+  "usage.input_tokens",
+  "usage.output_tokens",
+]);
+
 interface ExtensionDefinition {
   readonly allowed: ReadonlySet<string>;
   readonly required: readonly string[];
@@ -336,6 +363,22 @@ export function providerEventAttributes(
     if (value !== undefined && allowed.has(key)) selected[key] = value;
   }
   return selected;
+}
+
+/**
+ * Selects the recorded parent-call attributes that a SERVER stream-event span
+ * inherits. Java copies the request span's attributes intersected with its
+ * COMMON set before adding event attributes; client event spans do not
+ * inherit parent attributes.
+ */
+export function inheritedServerEventAttributes(
+  attributes: Readonly<Record<string, unknown>>,
+): Record<string, unknown> {
+  const inherited: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(attributes)) {
+    if (value !== undefined && A2A_SERVER_EVENT_PARENT_ATTRIBUTES.has(key)) inherited[key] = value;
+  }
+  return inherited;
 }
 
 /**

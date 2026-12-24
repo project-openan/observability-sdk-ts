@@ -186,8 +186,8 @@ const handler = new DefaultRequestHandler(
 Span 与 Metric 行为：
 
 - 主 Span 在调用前启动，在一元结果返回或流结束时结束。事件与结束子 Span 以主 Span 为显式父级，kind 与主 Span 相同（CLIENT 或 SERVER）。
-- 每个事件子 Span 携带 `operation.name`、下表映射的事件属性，以及事件允许的 provider 属性；事件被观测到时立即关闭并标记为 OK。之后发生的流失败不会修改已经关闭的事件 Span。
-- `-end` 子 Span 只用于流式操作，携带 `operation.name` 及失败时的 `error.type`，不接收 provider 属性。成功时主 Span 与结束 Span 均为 OK；失败时两者均为 ERROR。`Error` 实例会传给 `ObservationSpan.error(error)` 并附带 `exception` 事件；其他抛出的值只设置 ERROR 状态。
+- 每个事件子 Span 携带 `operation.name`、下表映射的事件属性，以及事件允许的 provider 属性；事件被观测到时立即关闭并标记为 OK。之后发生的流失败或取消不会修改已经关闭的事件 Span。CLIENT 事件子 Span 不继承主 Span 属性；SERVER 事件子 Span 先继承主 Span 在 Java 适配器 COMMON 集合内已记录的属性（见[服务端事件属性继承](#服务端事件属性继承)）。
+- `-end` 子 Span 只用于流式操作，携带 `operation.name` 及失败时的 `error.type`，不继承也不接收 provider 属性。成功时主 Span 与结束 Span 均为 OK；失败或 SERVER 提前停止导致的取消时两者均为 ERROR。`Error` 实例会传给 `ObservationSpan.error(error)` 并附带 `exception` 事件；其他抛出的值只设置 ERROR 状态。
 - 失败的主 Span、结束 Span 与客户端 Metric 维度上的 `error.type`：`Error` 取错误类名（回退到 `name` 或 `Error`），非 `Error` 值取 `typeof error`。
 - 客户端 Metric 单位为秒。每次客户端调用（一元与流式）记录 `gen_ai.client.operation.duration`；流式调用额外记录 `gen_ai.agent.a2a.streaming.duration`。两者都在调用结束时记录一次。维度为 `operation.name`，失败时增加 `error.type`；核心会自动补充 `gen_ai.system=a2a`。服务端只记录 Span，不记录时长 Metric，与 Java 适配器一致。
 
@@ -195,7 +195,8 @@ Span 与 Metric 行为：
 
 - 调用成功时主 Span 为 OK（流式调用还包括结束 Span）。失败时主 Span 为 ERROR，流式调用的结束 Span 同样为 ERROR；两者以及客户端 Metric 维度都会添加 `error.type`。因此，在产生若干事件后发生的传输层流失败会在主 Span 与结束 Span 上报告 ERROR，而先前的事件 Span 保持 OK。
 - `CancelTask` 是普通一元操作，按其他支持方法一样记录。流事件中的已取消任务状态映射为 `task.status.state=canceled`。插件不会设置核心的 `a2a.stream.cancelled` 属性，也不会打开 `A2AStreamCancellation` 作用域。
-- 如果客户端消费者提前停止拉取流（例如调用 `iterator.return()`），或服务端流被提前停止，官方 SDK 会让 `after` 钩子在不带错误的情况下到达。插件仍会结束事件、结束与主 Span，将结束和主 Span 标记为 OK，并记录不带 `error.type` 的客户端时长 Metric。如果取消或中止通过官方钩子以错误形式传出，则按失败处理。
+- 如果**客户端**消费者提前停止拉取流（例如调用 `iterator.return()`），官方 SDK 会让 `after` 钩子在不带错误的情况下到达。插件仍会结束事件、结束与主 Span，将结束和主 Span 标记为 OK，并记录不带 `error.type` 的客户端时长 Metric。如果取消或中止通过官方钩子以错误形式传出，则按失败处理。
+- 如果**服务端**流在消费者拉取到最终 done 结果前被停止，官方 `after` 钩子同样不带错误。插件检测到流未到达 done 结果，按 Java 适配器的取消语义记录：已经关闭的事件 Span 保持 OK，结束与主 Span 为 ERROR，`error.type=CancellationException`，不附带 `exception` 事件，也不记录 Metric（服务端只记录 Span）。服务端流完整拉取到 done 结果时为 OK；如果到达钩子的是错误，则按正常错误路径处理。
 - SDK 被禁用（`observe.isEnabled()` 为 false）或创建的 Span 无效时，不产生 Span、Metric、Trace Header 注入或 observer 调用，协议调用保持不变。重新启用 SDK 后会恢复记录。
 
 ## W3C 上下文传播
@@ -246,7 +247,11 @@ Span 与 Metric 行为：
 | `TaskMessageUpdateEvent` | `task_id`、`context_id`，以及消息的 `message_id`、`role`、`parts.number`、`extensions`（消息自身存在标识时同样适用） |
 | `StreamError` | 只有 `task_id`；不记录错误码与错误消息 |
 
-`task.status.state` 是去掉协议枚举前缀并转为小写的任务状态名，例如 `submitted`、`working`、`completed`、`failed`、`canceled`、`input_required`、`rejected`、`auth_required`；未知或未指定的状态会被省略。只有布尔值才会记录为 `artifact.append` 与 `artifact.last_chunk`。未知或格式错误的事件包装会创建一个只带 `operation.name` 的事件 Span。流事件载荷文本与错误消息从不记录。
+`task.status.state` 是去掉协议枚举前缀并转为小写的任务状态名，例如 `submitted`、`working`、`completed`、`failed`、`canceled`、`input_required`、`rejected`、`auth_required`；未知或未指定的状态会被省略。只有布尔值才会记录为 `artifact.append` 与 `artifact.last_chunk`。未知或格式错误的事件包装会创建一个不带事件专属属性的 Span。流事件载荷文本与错误消息从不记录。
+
+### 服务端事件属性继承
+
+SERVER 流事件子 Span 继承主 Span 在 Java 适配器 COMMON 集合的可移植子集内已记录的属性，再应用事件映射的属性，因此事件值优先。继承集合为：`operation.name`、`task_id`、`context_id`、`message_id`、`role`、`extensions`、`parts.number`、`config_id`、`request`、`response`、`error.type`、`gen_ai.provider.name`、`gen_ai.operation.name`、`gen_ai.agent.id`、`gen_ai.agent.version`、`transport`、`protocol.version`、`usage.input_tokens`、`usage.output_tokens`。`gen_ai.agent.name` 与 `gen_ai.response.model` 因核心目录中没有对应属性定义而省略。只继承核心已接受并记录在主 Span 上的属性；除 `extension.name` 外的扩展专属字段不继承。额外提供给事件的 provider 属性仍遵循事件白名单；已记录在主 Span 上的 provider 属性随上述继承集合带入。CLIENT 事件子 Span 不继承主 Span 属性。
 
 ### attributeProvider
 
@@ -259,7 +264,7 @@ attributeProvider?: (
 ```
 
 - 每个被记录的调用在创建主 Span 前调用一次，参数为操作名（`SendMessage` 等）、请求载荷与侧（`client`/`server`）。透传或不记录的调用不会调用它。
-- 返回值经校验后合并到请求/主 Span，并在核心目录允许时合并到其 `-event` 子 Span。冲突时以基础协议属性为准。`-end` Span 不接收 provider 属性。
+- 返回值经校验后合并到请求/主 Span，并在核心目录允许时合并到其 `-event` 子 Span。冲突时以基础协议属性为准。`-end` Span 不接收 provider 属性。SERVER 事件子 Span 还会按[服务端事件属性继承](#服务端事件属性继承)继承主 Span 已记录的协议/核心属性。
 - 只有核心接受扩展属性的位置才能提供扩展属性。在 `SendMessage` 与 `SendStreamingMessage` 之外的操作上，只允许基础 A2A Span 白名单中的名称。在这两个操作上，`extension.name` 选择下表中的扩展；会校验该扩展允许的字段与必填字段，同时仍可提供基础 A2A Span 属性。各扩展的附加字段为：
 
 | `extension.name` | 允许的附加字段 | 必填字段 |

@@ -17,9 +17,11 @@ npm run test:identity</code></pre>
 
 The package uses strict TypeScript, NodeNext module resolution, and declaration output. The build copies the YAML signal catalog beside the compiled modules so installed packages can load it from `dist/config`.
 
-`npm test` builds the package and runs the Node built-in test runner (`node:test`) over `test/*.test.mjs`. The full suite contains 71 tests. Tests use in-memory OpenTelemetry exporters/readers and do not require an external Collector; the HTTP/protobuf exporter test starts a local loopback HTTP server on an ephemeral port and verifies POST paths, content type, and custom headers. `npm run test:identity` is a separate instance-identity smoke script and is not part of `npm test`.
+`npm test` builds the package and runs the Node built-in test runner (`node:test`) over `test/*.test.mjs`. The core suite contains 71 tests. Tests use in-memory OpenTelemetry exporters/readers and do not require an external Collector; the HTTP/protobuf exporter test starts a local loopback HTTP server on an ephemeral port and verifies POST paths, content type, and custom headers. `npm run test:identity` is a separate instance-identity smoke script and is not part of `npm test`.
 
 Tests cover YAML parity, definitions, validation, streaming parent/child semantics, extension rules, payload/redaction behavior, general logs and exceptions, metrics, config/environment handling (including PEM and DER CA validation and client certificate/private key checks), HTTP exporter paths and headers, runtime lifecycle and enable toggles, exporter replacement and its failure paths, instance identity, instrumentation scope and provider getters, Java-style diagnostic formatting and raw endpoint authority, propagation wrappers, `TaskTraceContext`, and `A2AStreamCancellation`.
+
+The optional adapter under `a2a/` is built and tested separately: run `npm test` in `a2a/` (30 tests). Its tests cover the real official Client and server handler hooks with an in-memory exporter, client and server unary/streaming spans, early stream stop, error and cancellation status, attribute inheritance, provider attributes and hooks, trace-header propagation, enable toggling, and the package boundary. End-to-end adapter tests use a fake transport; they do not start a Collector.
 
 ## Signal definitions
 
@@ -79,7 +81,7 @@ Additional provider and diagnostics details:
 
 ## Module boundaries
 
-This repository is the TypeScript port of the Java core module only. Java-specific adapters (`observability-sdk-a2a-java`, `observability-sdk-log4j2`) are not ported. Portable core integration points are exported: `enrichA2ASpan`, `borrowA2ASpan`, `A2AStreamCancellation`, and provider getters on both `ObservabilitySdk` and `Observability`. The current OpenTelemetry JS Metrics SDK does not export exemplars even though the metric APIs accept a span/context; document this limitation rather than claiming exemplar support. Parity is behavioral rather than a source-level clone: TypeScript uses promises, plain option objects, and callback-based context scoping instead of Java's `CompletableResultCode`, builders, and `Scope`; use the [API reference](api-reference.md) mapping when porting code.
+This repository is the TypeScript port of the Java core module. Java's `observability-sdk-log4j2` appender is not ported. The optional `a2a/` package adapts the official A2A SDK through its plugin API (see [A2A integration](a2a-integration.md)); it is separate from the core package. Portable core integration points are exported: `enrichA2ASpan`, `borrowA2ASpan`, `A2AStreamCancellation`, and provider getters on both `ObservabilitySdk` and `Observability`. The current OpenTelemetry JS Metrics SDK does not export exemplars even though the metric APIs accept a span/context; document this limitation rather than claiming exemplar support. Parity is behavioral rather than a source-level clone: TypeScript uses promises, plain option objects, and callback-based context scoping instead of Java's `CompletableResultCode`, builders, and `Scope`; use the [API reference](api-reference.md) mapping when porting code.
 
 ## Commits and pull requests
 

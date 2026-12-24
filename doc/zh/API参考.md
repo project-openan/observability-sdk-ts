@@ -4,7 +4,7 @@
 
 ## 兼容性
 
-TypeScript SDK 以 Java 核心 SDK v1.0.0 为行为基线。信号定义与 Java `observability/zh/*.yaml` 逐字节一致（`a2at`、`agent`、`workflow`，版本 `1.0.0`）。SDK 创建的 Trace、Metric 与 Log 使用 `a2at.observability` Instrumentation Scope 名称。Java 专用适配模块（`observability-sdk-a2a-java`、`observability-sdk-log4j2`）不属于本包。下列 API 保留 TypeScript 命名；它不是 Java 的源码级复刻。语言习惯差异见 [Java 到 TypeScript 的 API 映射](#java-to-typescript-api-mapping)，能力差异见 [已知限制](#known-limitations)。
+TypeScript SDK 以 Java 核心 SDK v1.0.0 为行为基线。信号定义与 Java `observability/zh/*.yaml` 逐字节一致（`a2at`、`agent`、`workflow`，版本 `1.0.0`）。SDK 创建的 Trace、Metric 与 Log 使用 `a2at.observability` Instrumentation Scope 名称。Java 的 `observability-sdk-a2a-java` 适配模块与 `observability-sdk-log4j2` Appender 不属于本包；A2A 集成见可选 [A2A 适配包](#a2a-adapter)。下列 API 保留 TypeScript 命名；它不是 Java 的源码级复刻。语言习惯差异见 [Java 到 TypeScript 的 API 映射](#java-to-typescript-api-mapping)，能力差异见 [已知限制](#known-limitations)。
 
 ## 启动和管理 SDK
 
@@ -200,7 +200,7 @@ executor.execute(() =&gt; {
 ## 已知限制
 
 - 当前 OpenTelemetry JS Metrics SDK 接受 Metric 记录时的上下文，但不导出 exemplars；Java SDK 可导出。
-- Java 专用适配模块不属于核心；外部实现可使用低层 A2A API 与 Provider getter，或使用面向官方 JavaScript SDK 钩子的可选 [A2A 适配包](#a2a-adapter)。
+- Java 的 `observability-sdk-log4j2` Appender 与 Java 专用的 `observability-sdk-a2a-java` 适配模块不属于核心；外部实现可使用低层 A2A API 与 Provider getter，或使用面向官方 JavaScript SDK 钩子的可选 [A2A 适配包](#a2a-adapter)。
 - SDK 不会替换应用的全局 Tracer、Meter、Logger Provider；只有尚未注册 Context Manager 时才安装 OpenTelemetry 异步上下文管理器。
 - 批处理器与周期 Metric Reader 的超大定时值会被限制到 Node.js 定时器范围内。
 - TypeScript 使用 Promise 与回调，而不是 Java 的 `CompletableResultCode`、`Scope` 与 `AutoCloseable`；见上表。
