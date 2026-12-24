@@ -277,11 +277,15 @@ The YAML catalog is loaded at runtime from the package's `config` directory. Sig
 npm run build
 npm run typecheck:examples
 npm test
-npm run test:identity</code></pre>
+npm run test:identity
+npm run check:docs
+npm run check:signals</code></pre>
 
 The examples import the package by name, so `npm run build` must run before `npm run typecheck:examples` to produce the `dist` declarations.
 
 `npm test` builds the package and runs 71 `node:test` cases in `test/*.test.mjs` without an external Collector; the HTTP/protobuf test starts a local loopback HTTP server. `npm run test:identity` is a separate instance-identity smoke script. Tests cover YAML parity, signal validation, streaming parent/child semantics, extension rules, payload/redaction behavior, general logs and exceptions, metrics, config/environment handling including PEM/DER CA and client TLS validation, HTTP exporter paths and headers, runtime lifecycle and enable toggles, exporter replacement and failure paths, instance identity, instrumentation scope and provider getters, Java-style diagnostics, propagation wrappers, `TaskTraceContext`, and `A2AStreamCancellation`.
+
+`npm run check:docs` verifies local Markdown links. `npm run check:signals` compares the three bundled YAML files byte-for-byte with a Java checkout (the sibling `../observability-sdk-java` by default; pass another path or set `JAVA_SDK_ROOT`). CI runs these checks, type checks, builds, core and adapter tests on Node 22 and 24, and the adapter consumer smoke test on Node 24.
 
 ## License
 

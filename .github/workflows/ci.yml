@@ -1,0 +1,86 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  core:
+    name: Core (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["22", "24"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install dependencies
+        run: npm ci
+      - name: Type-check sources
+        run: npm run typecheck
+      - name: Build package
+        run: npm run build
+      - name: Type-check examples
+        run: npm run typecheck:examples
+      - name: Run core tests
+        run: npm test
+      - name: Verify installed-instance identity
+        run: npm run test:identity
+
+  a2a-adapter:
+    name: A2A adapter (Node ${{ matrix.node }})
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        node: ["22", "24"]
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: ${{ matrix.node }}
+          cache: npm
+          cache-dependency-path: package-lock.json
+      - name: Install core dependencies
+        run: npm ci
+      - name: Build core package
+        run: npm run build
+      - name: Install adapter dependencies
+        working-directory: a2a
+        run: npm install --no-package-lock --no-audit --no-fund
+      - name: Run adapter tests
+        working-directory: a2a
+        run: npm test
+      - name: Verify packaged tarball consumer
+        if: matrix.node == '24'
+        working-directory: a2a
+        run: npm run test:consumer
+
+  repository-checks:
+    name: Docs and signal definitions
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: "22"
+      - name: Check Markdown links
+        run: npm run check:docs
+      - name: Clone Java signal catalog reference
+        run: git clone --depth 1 --branch main https://github.com/project-openan/observability-sdk-java.git "$RUNNER_TEMP/java-reference"
+      - name: Check bundled signal definitions against Java
+        run: npm run check:signals -- "$RUNNER_TEMP/java-reference"

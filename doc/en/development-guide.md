@@ -11,13 +11,17 @@ npm run typecheck
 npm run build
 npm run typecheck:examples
 npm test
-npm run test:identity</code></pre>
+npm run test:identity
+npm run check:docs
+npm run check:signals</code></pre>
 
 `npm run typecheck:examples` resolves `openan-observability-sdk` through the built `dist` declarations, so run `npm run build` first. `npm test` and `npm run test:identity` also build the package before running.
 
 The package uses strict TypeScript, NodeNext module resolution, and declaration output. The build copies the YAML signal catalog beside the compiled modules so installed packages can load it from `dist/config`.
 
 `npm test` builds the package and runs the Node built-in test runner (`node:test`) over `test/*.test.mjs`. The full suite contains 71 tests. Tests use in-memory OpenTelemetry exporters/readers and do not require an external Collector; the HTTP/protobuf exporter test starts a local loopback HTTP server on an ephemeral port and verifies POST paths, content type, and custom headers. `npm run test:identity` is a separate instance-identity smoke script and is not part of `npm test`.
+
+`npm run check:docs` scans local Markdown links without following symlinks. `npm run check:signals` compares the three bundled YAML files byte-for-byte with a Java checkout; it defaults to the sibling `../observability-sdk-java` and also accepts a path argument or `JAVA_SDK_ROOT`. `.github/workflows/ci.yml` runs these checks, type checks, builds, core and adapter tests on Node 22 and 24, and the adapter consumer smoke test on Node 24.
 
 Tests cover YAML parity, definitions, validation, streaming parent/child semantics, extension rules, payload/redaction behavior, general logs and exceptions, metrics, config/environment handling (including PEM and DER CA validation and client certificate/private key checks), HTTP exporter paths and headers, runtime lifecycle and enable toggles, exporter replacement and its failure paths, instance identity, instrumentation scope and provider getters, Java-style diagnostic formatting and raw endpoint authority, propagation wrappers, `TaskTraceContext`, and `A2AStreamCancellation`.
 

@@ -27,7 +27,9 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test:identity": "npm run build && node scripts/test-instance-identity.mjs",
     "test": "npm run build && node --test test/*.test.mjs",
-    "typecheck:examples": "tsc --noEmit -p tsconfig.examples.json"
+    "typecheck:examples": "tsc --noEmit -p tsconfig.examples.json",
+    "check:docs": "node scripts/check-doc-links.mjs",
+    "check:signals": "node scripts/check-signal-drift.mjs"
   },
   "repository": {
     "type": "git",
