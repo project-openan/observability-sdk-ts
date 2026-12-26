@@ -54,6 +54,9 @@
   },
   "devDependencies": {
     "@types/node": "^22.15.0",
-    "typescript": "^5.9.3"
+    "pino": "^10.4.0",
+    "typescript": "^5.9.3",
+    "winston": "^3.19.0",
+    "winston-transport": "^4.9.0"
   }
 }

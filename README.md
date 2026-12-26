@@ -23,7 +23,7 @@ This package targets behavioral parity with the Java core SDK v1.0.0 (`observabi
 - The three YAML files under [src/config](src/config) are byte-for-byte copies of the Java v1.0.0 Chinese resources (`a2at.yaml`, `agent.yaml`, `workflow.yaml`, version `1.0.0`).
 - Validation, attribute conversion, redaction, A2A payload policy, diagnostic reasons, metric dimensions, config resolution, instance identity, runtime lifecycle, histogram views, and exporter replacement follow the Java core behavior.
 - SDK-created traces, metrics, and logs use the `a2at.observability` instrumentation scope name, matching Java.
-- Java-only adapter modules (`observability-sdk-a2a-java` and `observability-sdk-log4j2`) are **not** ported into the core. The optional in-repo `openan-observability-sdk-a2a` package (see the [A2A adapter integration guide](doc/en/a2a-integration.md)) observes the official A2A JavaScript SDK through its `A2APlugin` hooks and keeps the core independent of A2A. Portable core capabilities for other external OpenTelemetry/A2A implementations are provided: `enrichA2ASpan`, `borrowA2ASpan`, `A2AStreamCancellation`, and low-level provider getters.
+- Java-only adapter modules (`observability-sdk-a2a-java` and `observability-sdk-log4j2`) are **not** ported into the core. The optional in-repo `openan-observability-sdk-a2a` package (see the [A2A adapter integration guide](doc/en/a2a-integration.md)) observes the official A2A JavaScript SDK through its `A2APlugin` hooks and keeps the core independent of A2A. The Log4j2 appender is replaced by the framework-agnostic `OpenanLogBridge` exported from the core package (see [Log bridge](#log-bridge)). Portable core capabilities for other external OpenTelemetry/A2A implementations are provided: `enrichA2ASpan`, `borrowA2ASpan`, `A2AStreamCancellation`, and low-level provider getters.
 - Parity is behavioral, not a source-level clone. TypeScript uses promise-based lifecycle calls, plain option objects, and callback-based context scoping; the current OpenTelemetry JS Metrics SDK does not export exemplars. See the [Java to TypeScript API mapping](doc/en/api-reference.md) and the known limitations there before porting Java code.
 
 ## Signal coverage
@@ -186,6 +186,33 @@ if (saved) {
 }</code></pre>
 
 `TaskTraceContext.fromHeaders(headers)` validates stored headers, ignores all other fields (baggage, authorization, task data), and returns `undefined` when no valid span context is present.
+
+## Log bridge
+
+`OpenanLogBridge` (also available through the `createLogBridge(observe, options)` factory) adapts any logging framework to the SDK's log signals without adding a dependency. It mirrors the Java Log4j2 appender's marker filtering, MDC-as-attributes, remote trace fallback, and structured/general modes:
+
+- `new OpenanLogBridge(observe, { eventName, general?, marker? })`: `eventName` is the configured log name (`message`, `workflow`, `step`, `substep`, `agent.lcm`, or a custom general event name). `general: true` uses `observe.logRecord` (general log with timestamp and exception); the default structured mode uses `observe.log` (configured signal rules, no timestamp or exception). When `marker` is set, `emit` only forwards records whose `record.marker` equals it; the convenience methods (`trace` ... `fatal`) attach the configured marker by default.
+- `emit({ severity, body, attributes?, timestamp?, exception?, context?, marker? })` returns `true` when the record was accepted by the bridge (marker matched and SDK enabled) and `false` when it was filtered or the SDK is disabled. Malformed bridge input throws `TypeError`; attribute rejection inside the SDK keeps its existing non-throwing behavior and logs the usual `Observation ... rejected` warning.
+- `trace/debug/info/warn/error/fatal(body, attributes?, { timestamp?, exception?, context?, marker? })` are shortcuts that map to `TRACE` ... `FATAL`; any other severity string (case-insensitive) maps to `TRACE`, like the Java appender's fallback.
+
+Attributes are shallow-copied and `traceId`/`spanId` are always removed from the exported attributes. If both are valid lowercase W3C hex IDs (32 and 16 characters), the bridge builds a remote sampled `SpanContext` and attaches it to the log context. In structured mode that remote context overrides the active span. In general mode an active span in the supplied `context` (or the active context) wins, and the remote context is used only when no span is active, matching the Java appender. In general mode `timestamp` and `exception` are forwarded to `logRecord`; structured mode ignores them because `observe.log` does not accept them. `context` may carry an explicit OpenTelemetry context; it defaults to the active context. Closing the SDK is handled like the facade itself: `isEnabled()` stays `true`, so `emit` returns `true` and the record is dropped by the SDK without throwing.
+
+<pre><code>import { OpenanLogBridge } from "openan-observability-sdk";
+
+const bridge = new OpenanLogBridge(observe, {
+  eventName: "workflow",
+  marker: "OPENAN",
+});
+bridge.info("workflow started", {
+  "workflow.id": "wf-1",
+  "workflow.type": "diagnosis",
+  "workflow.status": "RUNNING",
+});
+</code></pre>
+
+A complete runnable example covering both modes, marker filtering, the remote-trace fallback, and timestamp/exception forwarding is in [examples/log_bridge.ts](examples/log_bridge.ts).
+
+Framework recipes are in [examples/pino_log_bridge.ts](examples/pino_log_bridge.ts) and [examples/winston_log_bridge.ts](examples/winston_log_bridge.ts) (both loggers are optional development dependencies of this repository). The pino example adapts a destination stream and the winston example adapts a transport; both map framework fields to log attributes, forward timestamps and exceptions only in general mode, and use markers to keep non-opted-in records out of OpenAN.
 
 ## OTLP configuration
 

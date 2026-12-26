@@ -17,7 +17,9 @@ npm run test:identity</code></pre>
 
 The package uses strict TypeScript, NodeNext module resolution, and declaration output. The build copies the YAML signal catalog beside the compiled modules so installed packages can load it from `dist/config`.
 
-`npm test` builds the package and runs the Node built-in test runner (`node:test`) over `test/*.test.mjs`. The full suite contains 71 tests. Tests use in-memory OpenTelemetry exporters/readers and do not require an external Collector; the HTTP/protobuf exporter test starts a local loopback HTTP server on an ephemeral port and verifies POST paths, content type, and custom headers. `npm run test:identity` is a separate instance-identity smoke script and is not part of `npm test`.
+`npm test` builds the package and runs the Node built-in test runner (`node:test`) over `test/*.test.mjs`. Tests use in-memory OpenTelemetry exporters/readers and do not require an external Collector; the HTTP/protobuf exporter test starts a local loopback HTTP server on an ephemeral port and verifies POST paths, content type, and custom headers. `npm run test:identity` is a separate instance-identity smoke script and is not part of `npm test`.
+
+The logging bridge examples in [examples/pino_log_bridge.ts](../../examples/pino_log_bridge.ts) and [examples/winston_log_bridge.ts](../../examples/winston_log_bridge.ts) use optional dev dependencies (`pino`, `winston`, and `winston-transport`) that are not required by the SDK. Run `npm run typecheck:examples` after building, then execute either example with an OTLP endpoint configured through the environment.
 
 Tests cover YAML parity, definitions, validation, streaming parent/child semantics, extension rules, payload/redaction behavior, general logs and exceptions, metrics, config/environment handling (including PEM and DER CA validation and client certificate/private key checks), HTTP exporter paths and headers, runtime lifecycle and enable toggles, exporter replacement and its failure paths, instance identity, instrumentation scope and provider getters, Java-style diagnostic formatting and raw endpoint authority, propagation wrappers, `TaskTraceContext`, and `A2AStreamCancellation`.
 
@@ -79,7 +81,7 @@ Additional provider and diagnostics details:
 
 ## Module boundaries
 
-This repository is the TypeScript port of the Java core module only. Java-specific adapters (`observability-sdk-a2a-java`, `observability-sdk-log4j2`) are not ported. Portable core integration points are exported: `enrichA2ASpan`, `borrowA2ASpan`, `A2AStreamCancellation`, and provider getters on both `ObservabilitySdk` and `Observability`. The current OpenTelemetry JS Metrics SDK does not export exemplars even though the metric APIs accept a span/context; document this limitation rather than claiming exemplar support. Parity is behavioral rather than a source-level clone: TypeScript uses promises, plain option objects, and callback-based context scoping instead of Java's `CompletableResultCode`, builders, and `Scope`; use the [API reference](api-reference.md) mapping when porting code.
+This repository is the TypeScript port of the Java core module only. The Java-only `observability-sdk-a2a-java` module is not ported; the optional in-repo `openan-observability-sdk-a2a` package adapts the official JavaScript SDK's `A2APlugin` hooks. The Log4j2 appender is replaced by the framework-agnostic `OpenanLogBridge`/`createLogBridge` in the core. Portable core integration points are exported: `OpenanLogBridge`, `createLogBridge`, `enrichA2ASpan`, `borrowA2ASpan`, `A2AStreamCancellation`, and provider getters on both `ObservabilitySdk` and `Observability`. The current OpenTelemetry JS Metrics SDK does not export exemplars even though the metric APIs accept a span/context; document this limitation rather than claiming exemplar support. Parity is behavioral rather than a source-level clone: TypeScript uses promises, plain option objects, and callback-based context scoping instead of Java's `CompletableResultCode`, builders, and `Scope`; use the [API reference](api-reference.md) mapping when porting code.
 
 ## Commits and pull requests
 
@@ -89,4 +91,4 @@ This repository is the TypeScript port of the Java core module only. Java-specif
 - Add the 2026 Huawei Apache-2.0 copyright header to new source, test, example, and script files; do not add it to YAML, Markdown, or JSON files.
 - Submit pull requests from a personal fork; do not push commits directly to the upstream repository.
 - Write pull request titles and descriptions in English and include the verification performed.
-- For documentation-only changes, run `git diff --check` and check Markdown links. State whether code tests were run on a merged checkout or could not run because the documentation-only branch does not contain the test suite.
+- For documentation-only changes, run `git diff --check`, check Markdown links, and run the tests and typechecks as well: documentation-only branches are based on `main` and include the test suite. If the environment prevents running them, state which commands could not run and why.

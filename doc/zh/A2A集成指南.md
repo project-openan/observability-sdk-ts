@@ -308,5 +308,5 @@ Java `observability-sdk-a2a-java` 模块包装官方对象，或与官方 OpenTe
 - 只观测官方 `Client` 与 `DefaultRequestHandler` 插件路径。自定义的请求处理器实现，或绕过官方 `Client` 直接调用 Transport 的代码，不会被自动观测。
 - 官方 plugins API 不在已发布的 1.3.0 中，正式发布前可能演进。适配包与准备脚本以文中固定的官方提交为目标；升级 `@a2a-js/sdk` 时请核对兼容性。peer 范围 `>=1.3.0 <2` 并不保证该范围内的每个已发布 SDK 都有 plugins API。
 - `a2a/src/mapping.ts` 中的静态属性白名单镜像核心信号目录 1.0.0（核心的 `src/config/a2at.yaml`）。升级核心时，请对照新目录检查并同步这些白名单；核心不接受的属性不会传给核心。
-- 不提供 Java 风格的 HTTP Handler 专用包装器（`ObservedHttpHandler`），也没有 Log4j2 对应的日志桥。本适配包只记录上文列出的协议 Span 与客户端时长 Metric；A2A-T 业务指标/日志、Workflow/Agent 信号与消息日志应在真实事件处通过核心 `observe` 门面记录。
+- 不提供 Java 风格的 HTTP Handler 专用包装器（`ObservedHttpHandler`）。本适配包只记录上文列出的协议 Span 与客户端时长 Metric；A2A-T 业务指标/日志、Workflow/Agent 信号与消息日志应在真实事件处通过核心 `observe` 门面记录。应用日志框架的接入可使用核心包导出的框架无关 `OpenanLogBridge`（见 [API 参考](API参考.md#log-bridge)），它与本 A2A 适配包相互独立。
 - 每个协议入口只选择一个 Trace 创建者。不要同时注册本插件与其他 A2A 协议埋点，也不要为同一次调用再手动创建 `observe.trace("SendMessage", ...)` 入口 Span，否则同一调用会被重复记录。适配包的 Span 由插件拥有，不要在 observer 回调中结束或关闭它们。

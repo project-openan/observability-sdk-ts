@@ -4,7 +4,7 @@
 
 ## 兼容性
 
-TypeScript SDK 以 Java 核心 SDK v1.0.0 为行为基线。信号定义与 Java `observability/zh/*.yaml` 逐字节一致（`a2at`、`agent`、`workflow`，版本 `1.0.0`）。SDK 创建的 Trace、Metric 与 Log 使用 `a2at.observability` Instrumentation Scope 名称。Java 专用适配模块（`observability-sdk-a2a-java`、`observability-sdk-log4j2`）不属于本包。下列 API 保留 TypeScript 命名；它不是 Java 的源码级复刻。语言习惯差异见 [Java 到 TypeScript 的 API 映射](#java-to-typescript-api-mapping)，能力差异见 [已知限制](#known-limitations)。
+TypeScript SDK 以 Java 核心 SDK v1.0.0 为行为基线。信号定义与 Java `observability/zh/*.yaml` 逐字节一致（`a2at`、`agent`、`workflow`，版本 `1.0.0`）。SDK 创建的 Trace、Metric 与 Log 使用 `a2at.observability` Instrumentation Scope 名称。Java 专用的 `observability-sdk-a2a-java` 模块不属于本包，官方 JavaScript SDK 钩子由可选 [A2A 适配包](#a2a-adapter) 覆盖；Log4j2 Appender 由本包导出的框架无关 [`OpenanLogBridge`](#log-bridge) 替代。下列 API 保留 TypeScript 命名；它不是 Java 的源码级复刻。语言习惯差异见 [Java 到 TypeScript 的 API 映射](#java-to-typescript-api-mapping)，能力差异见 [已知限制](#known-limitations)。
 
 ## 启动和管理 SDK
 
@@ -147,6 +147,19 @@ executor.execute(() =&gt; {
 - `taskTraceContext.headers` 是仅包含 W3C Trace Header 的冻结 map。
 - `taskTraceContext.restore()` 从 `ROOT_CONTEXT` 提取远端上下文，独立于当前工作线程上下文。
 
+<a id="log-bridge"></a>
+## 日志桥接
+
+`OpenanLogBridge` 与工厂 `createLogBridge(observe, options)` 提供框架无关、零新增依赖的应用日志适配器，行为对齐 Java `OpenanObservabilityLog4j2Appender`：
+
+- `new OpenanLogBridge(observe, { eventName, general?, marker? })` 会校验 `observe`（必须提供 `isEnabled`、`log` 与 `logRecord`），要求 `eventName` 为非空白字符串，并接受可选的非空白 `marker`。`general: false`（默认）时记录经 `observe.log(eventName, severity, body, attributes, { context })` 按配置的结构化信号规则发送；`general: true` 时经 `observe.logRecord(severity, body, attributes, { eventName, timestamp?, exception?, context })` 发送。
+- `emit(record)` 接收 `{ severity, body, attributes?, timestamp?, exception?, context?, marker? }`。配置了 `marker` 且 `record.marker` 不相等，或 `observe.isEnabled()` 为 `false` 时，不调用 SDK 并返回 `false`；否则调用 SDK 后返回 `true`。桥接参数格式错误（缺少 severity/body、body 非字符串、attributes 非对象、`Date`/`Error`/context 非法等）抛出 `TypeError`；属性被 SDK 拒绝时保持不抛异常，并输出既有的 `Observation log rejected ...` / `Observation general_log rejected ...` 警告。
+- 便捷方法 `trace`、`debug`、`info`、`warn`、`error` 与 `fatal` 接收 `(body, attributes?, options?)`，默认附带配置的 `marker`，`options.marker` 可覆盖；`options` 还支持 `timestamp`、`exception` 与 `context`。严重级别字符串会去除首尾空白并转大写：`FATAL`、`ERROR`、`WARN`、`INFO`、`DEBUG` 映射到对应的 `LogSeverity`，其余值（包括 `TRACE`）均映射为 `LogSeverity.TRACE`。
+- `attributes` 会被浅拷贝，`traceId` 与 `spanId` 始终被删除。若二者都是合法的小写 W3C hex（32 位与 16 位），桥接会构造 remote sampled `SpanContext`（`trace.setSpanContext(ROOT_CONTEXT, { traceId, spanId, traceFlags: TraceFlags.SAMPLED, isRemote: true })`）。结构化模式用该远程上下文替代当前上下文；通用模式在 `record.context` 或 active context 中存在有效 Span 时使用当前上下文，否则使用远程上下文。
+- 结构化模式从不转发 `timestamp` 与 `exception`；通用模式会转发两者。SDK 关闭后 `isEnabled()` 仍为 `true`（与直接调用门面一致），因此 `emit` 返回 `true`，记录由 SDK 静默丢弃。
+
+完整可运行的示例见 [examples/log_bridge.ts](../../examples/log_bridge.ts)。
+
 ## A2AStreamCancellation
 
 `A2AStreamCancellation` 是 `SpanProcessor`，由 `ObservabilitySdk` 自动注册。`A2AStreamCancellation.makeCurrent(extension?)` 返回可释放作用域（`{ dispose() }`），标记同步流取消。作用域内启动的 `SERVER` 类型 `SendStreamingMessage-end` Span 会写入 `gen_ai.agent.a2a.operation.name=SendStreamingMessage` 与 `a2a.stream.cancelled=true`；若 `extension` 是已知扩展名，还会以小写写入 `gen_ai.agent.a2at.extension.name`。该处理器也可手动安装到 `TracerProvider`。
@@ -194,13 +207,14 @@ executor.execute(() =&gt; {
 | `span.error(Throwable)` / `logRecord(..., Throwable, ...)` 中的 `Throwable` | `span.error(error)` / `logRecord(..., { exception: error })` 中的 `Error` | `ObservationSpan.error` 传入非 `Error` 值会抛出 `TypeError`；通用日志异常会序列化为 `exception.type` 与清理后的 `exception.message`，不包含堆栈。 |
 | `logRecord` 时间戳的 `java.time.Instant` | 时间戳的 JavaScript `Date` | `logRecord` 接受 `Date`；结构化 `log` 使用记录创建时间。 |
 | `Map<String, ?>` 属性与 `Context` | `Record<string, unknown>` 属性与 OpenTelemetry JS `Context` | 属性键可使用 YAML 短名或声明的 OTel 全名；同一属性不要同时传入两种别名。 |
+| `OpenanObservabilityLog4j2Appender`（`create` / `createGeneral`、marker、MDC） | `new OpenanLogBridge(observe, { eventName, general, marker })` / `createLogBridge(...)` | `emit(record)` 替代 Log4j2 事件；`attributes` 替代 MDC，`traceId`/`spanId` 会被移除，合法的远程 ID 对会作为日志上下文附加。便捷方法 `trace` 至 `fatal` 默认附带配置的 marker。 |
 | 诊断摘要中的 Java `Duration` | Java `Duration.toString()` 风格的 `PT...` 字符串 | `diagnosticSummary()` 的 `metricInterval` 与 `exportTimeout` 为 `PT1M`、`PT1H`、`PT10S` 等字符串；配置 API 本身仍使用毫秒。 |
 
 <a id="known-limitations"></a>
 ## 已知限制
 
 - 当前 OpenTelemetry JS Metrics SDK 接受 Metric 记录时的上下文，但不导出 exemplars；Java SDK 可导出。
-- Java 专用适配模块不属于核心；外部实现可使用低层 A2A API 与 Provider getter，或使用面向官方 JavaScript SDK 钩子的可选 [A2A 适配包](#a2a-adapter)。
+- Java 专用的 `observability-sdk-a2a-java` 模块不属于核心；外部实现可使用低层 A2A API 与 Provider getter，或使用面向官方 JavaScript SDK 钩子的可选 [A2A 适配包](#a2a-adapter)。Log4j2 Appender 不随包提供；[`OpenanLogBridge`](#log-bridge) 为任意日志框架提供等价的 marker、属性、严重级别与远程上下文行为。
 - SDK 不会替换应用的全局 Tracer、Meter、Logger Provider；只有尚未注册 Context Manager 时才安装 OpenTelemetry 异步上下文管理器。
 - 批处理器与周期 Metric Reader 的超大定时值会被限制到 Node.js 定时器范围内。
 - TypeScript 使用 Promise 与回调，而不是 Java 的 `CompletableResultCode`、`Scope` 与 `AutoCloseable`；见上表。

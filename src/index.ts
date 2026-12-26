@@ -28,6 +28,13 @@ export type {
   SdkConfigOptions,
 } from "./config.js";
 export { LogSeverity, SignalKind } from "./enums.js";
+export { createLogBridge, OpenanLogBridge } from "./log-bridge.js";
+export type {
+  LogBridgeEntryOptions,
+  LogBridgeOptions,
+  LogBridgeRecord,
+  LogBridgeSeverity,
+} from "./log-bridge.js";
 export { Observability } from "./observability.js";
 export type {
   LogOptions,

@@ -64,7 +64,7 @@ SDK 使用 Instrumentation Scope 名称 `a2at.observability` 创建 Tracer、Met
 
 - 记录 Metric 时，SDK 会把 Span 或 Context 传给 OpenTelemetry JS Metrics API。当前 OpenTelemetry JS Metrics SDK 接受该 Context，但不导出 exemplars。Java 可以导出 exemplars；这是 JavaScript SDK 的平台限制，不是信号定义变更。在 TypeScript SDK 中不要承诺 Metric 到 Trace 的 exemplar 链接。
 - 通过显式 span/context 关联 Log，以及通过 W3C Header 传播 Trace，独立于 exemplar 导出，按上文所述工作。
-- Java 专用适配模块（`observability-sdk-a2a-java`、`observability-sdk-log4j2`）不移植。外部实现请使用 `enrichA2ASpan`、`borrowA2ASpan`、`A2AStreamCancellation` 与 Provider getter。
+- Java 专用的 `observability-sdk-a2a-java` 模块不移植；外部实现请使用 `enrichA2ASpan`、`borrowA2ASpan`、`A2AStreamCancellation` 与 Provider getter，或使用仓库内面向官方 JavaScript SDK 钩子的可选 A2A 适配包。Log4j2 Appender 由框架无关的 [`OpenanLogBridge`](API参考.md#log-bridge) 替代，把日志记录映射到 `observe.log` 或 `observe.logRecord`。
 - SDK 不会替换应用的全局 Tracer、Meter、Logger Provider；只有尚未注册 Context Manager 时才安装 OpenTelemetry 异步上下文管理器。
 
 交付验证见 [运维排障](运维排障.md)，导出配置见 [配置指南](配置指南.md)。
