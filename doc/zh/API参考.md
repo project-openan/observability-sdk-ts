@@ -16,7 +16,7 @@ TypeScript SDK 以 Java 核心 SDK v1.0.0 为行为基线。信号定义与 Java
 - `sdk.isEnabled()` 只反映记录开关（`close()` 后亦然），不代表导出健康状态。
 - `sdk.runtimeStatus()` 返回冻结的 `{ enabled, closed, reconfiguring }` 快照。
 - `sdk.signalDefinitionVersions()` 返回冻结的 `{ a2at: "1.0.0", agent: "1.0.0", workflow: "1.0.0" }`。
-- `sdk.diagnosticSummary()` 返回冻结的字符串 map：`endpointOrigin`、`protocol`、`serviceName`、`metricInterval`、`exportTimeout`、`histogramAggregation`、`captureA2aPayloads`、`redactSensitiveData`、`endpointSource`、`protocolSource`、`serviceNameSource`、`metricIntervalSource`、`exportTimeoutSource`、`headersSource`、`histogramAggregationSource` 与 `sdkVersion`。`endpointOrigin` 保留配置的原始 authority（`scheme://authority`，保留主机大小写与显式默认端口），不是 URL 归一化后的 origin。`metricInterval` 与 `exportTimeout` 使用 Java `Duration.toString()` 风格，例如 `PT1M`、`PT1H`、`PT10S`、`PT1M30S`、`PT0S`。来源为 `builder`、`environment` 或 `default`。对于 Provider 固定项（`serviceName`、`metricInterval`、`histogramAggregation`），`updateExporters` 后报告的来源仍是启动时的来源；导出配置项的来源反映当前生效配置。`sdkVersion` 从 `package.json` 读取，不可用时为 `"unknown"`。不包含 Endpoint 路径、Header 值或 TLS 材料。
+- `sdk.diagnosticSummary()` 返回冻结的字符串 map：`endpointOrigin`、`protocol`、`serviceName`、`metricInterval`、`exportTimeout`、`histogramAggregation`、`captureA2aPayloads`、`redactSensitiveData`、`sampler`、`endpointSource`、`protocolSource`、`serviceNameSource`、`metricIntervalSource`、`exportTimeoutSource`、`headersSource`、`histogramAggregationSource`、`samplerSource` 与 `sdkVersion`。当采样器是比例采样器时，map 还包含 `samplerArg` 与 `samplerArgSource`。`endpointOrigin` 保留配置的原始 authority（`scheme://authority`，保留主机大小写与显式默认端口），不是 URL 归一化后的 origin。`metricInterval` 与 `exportTimeout` 使用 Java `Duration.toString()` 风格，例如 `PT1M`、`PT1H`、`PT10S`、`PT1M30S`、`PT0S`。来源为 `builder`、`environment` 或 `default`。对于 Provider 固定项的诊断字段（`serviceName`、`metricInterval`、`histogramAggregation`、`sampler`、`samplerArg`），`updateExporters` 后报告的来源仍是启动时的来源；导出配置项的来源反映当前生效配置。`sdkVersion` 从 `package.json` 读取，不可用时为 `"unknown"`。不包含 Endpoint 路径、Header 值或 TLS 材料。
 - `sdk.exportFailureCounts()` 返回冻结的累计失败导出批次数 `{ trace, metric, log }`，不会因 flush 或 Exporter 更新清零。队列丢弃、被拒绝的输入与未到达 Exporter 的失败不计入。
 - `sdk.flush(timeoutMillis?)` / `sdk.forceFlush(timeoutMillis?)` 刷新所有 Provider；Provider flush 失败或超时，或自上次 flush 以来有 Exporter 失败时返回 `false`。默认超时 30000 毫秒；`timeoutMillis` 必须是非负有限数值，否则抛出 `TypeError`。每次 flush 会更新下一次 flush 使用的失败基线，但不会清零 `exportFailureCounts()`。
 - `sdk.close()` 刷新并关闭 Provider，幂等，重复调用返回同一 Promise，且不会改变配置的 `enabled` 开关。
@@ -25,12 +25,14 @@ TypeScript SDK 以 Java 核心 SDK v1.0.0 为行为基线。信号定义与 Java
 
 ## 配置
 
-`ObservabilitySdk.start` 接受 `SdkConfigOptions`，也可传入 `new SdkConfig(options)`。`config.resolve(environ?)` 返回解析后的配置；`config.diagnosticSummary(environ?)` 返回字符串键诊断摘要。显式选项优先于非空环境变量值，环境变量值优先于默认值；每个配置项独立解析。显式 `headers` 会整体替换环境变量 Header 集合，而不是与其合并。配置中的时长单位为毫秒；Metric 仪器使用 YAML 单位（所有时长 Metric 使用秒）。
+`ObservabilitySdk.start` 接受 `SdkConfigOptions`，也可传入 `new SdkConfig(options)`。`config.resolve(environ?)` 返回解析后的配置；`config.diagnosticSummary(environ?)` 返回字符串键诊断摘要。显式选项优先于非空环境变量值，环境变量值优先于默认值；每个配置项独立解析。显式 `headers` 会整体替换环境变量 Header 集合，而不是与其合并。配置中的时长单位为毫秒；Metric 仪器使用 YAML 单位（所有时长 Metric 使用秒）。Trace 采样配置不遵循“配置错误即抛异常”的规则：无效采样器名称或比例参数会输出诊断告警并回退到默认值，见下文。
 
 | 配置项 | 环境变量 | 默认值 | 说明 |
 |---|---|---|---|
 | `endpoint` | `OTEL_EXPORTER_OTLP_ENDPOINT` | 随协议选择 | Collector 基础 URL。仅支持 HTTP(S)，必须有主机名，且不能包含用户信息、查询参数或 fragment；末尾斜杠会被移除。HTTP/protobuf 会补上 `/v1/traces`、`/v1/metrics`、`/v1/logs`。 |
 | `protocol` | `OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` | 大小写不敏感；支持 `grpc` 和 `http/protobuf`。 |
+| `sampler` | `OTEL_TRACES_SAMPLER` | `parentbased_always_on` | 大小写不敏感的采样器名称：`always_on`、`always_off`、`traceidratio`、`parentbased_always_on`、`parentbased_always_off` 或 `parentbased_traceidratio`。无效值告警并回退到 `parentbased_always_on`。启动时固定。 |
+| `samplerArg` | `OTEL_TRACES_SAMPLER_ARG` | `1.0` | `traceidratio` 与 `parentbased_traceidratio` 的有限比例，范围 `[0, 1]`；其他采样器忽略并归一化为 `1.0`。无效或越界值告警并回退到 `1.0`。显式选项为数值；环境变量按十进制数值解析，支持科学计数法。启动时固定。 |
 | `serviceName` | `OTEL_SERVICE_NAME` | `unknown_service` | 必须是非空白字符串。设置资源属性 `service.name`，始终覆盖 `OTEL_RESOURCE_ATTRIBUTES` 中的 `service.name`。 |
 | `metricIntervalMillis` | `OTEL_METRIC_EXPORT_INTERVAL` | `60000` | 正的安全整数（`>= 1`）。 |
 | `exportTimeoutMillis` | `OTEL_EXPORTER_OTLP_TIMEOUT` | `10000` | 非负安全整数；`0` 表示不设置 Exporter 截止时间。周期 Metric Reader 的有效超时受 `metricIntervalMillis` 限制。 |
@@ -49,13 +51,15 @@ TypeScript SDK 以 Java 核心 SDK v1.0.0 为行为基线。信号定义与 Java
 
 来源以 `builder`（显式选项）、`environment` 或 `default` 表示。
 
+`sampler` 与 `samplerArg` 配置 OpenTelemetry JS Tracer Provider 的采样器，只影响 Trace，Metric 与 Log 不会被采样。`always_on` 与 `always_off` 使用对应采样器，`traceidratio` 使用 `TraceIdRatioBasedSampler`，三个 `parentbased_*` 名称会把对应的根采样器包装为 `ParentBasedSampler`。基于父级的采样器从有效的父 Span 上下文继承采样标志，没有父级时由根采样器决定。JS SDK 不实现 `jaeger_remote` 与 `xray`，会将其视为无法识别的值。显式选项优先于非空环境变量；显式比例采样器可以使用来自 `OTEL_TRACES_SAMPLER_ARG` 的比例。无效值会输出 OpenTelemetry 诊断告警并回退到 `parentbased_always_on` 或 `1.0`，不抛出异常；无效的显式采样器会回退到默认值，而不是环境变量值。该配置在启动时固定，作用于 SDK 创建的 Span 以及通过其 Tracer Provider getter 获取的 Tracer，不作用于来自其他独立或全局 Provider 的 Tracer。Java 核心 SDK v1.0.0 不提供采样器配置项。
+
 ### 实例标识
 
 三个 Provider 共用同一个 Resource。`service.instance.id` 先从默认 Resource 取值（若存在），再从 `OTEL_RESOURCE_ATTRIBUTES` 从左到右扫描。最后一个 `service.instance.id` 条目生效；原始值做 trim，保留 `+`，并解码 `%XX`。结果为空、无法解码或超过 200 字符时回退为随机 UUID。`service.name` 始终使用配置的 `serviceName`。解析后的实例标识在启动时固定，`updateExporters` 不会改变它。
 
 ### 替换 Exporter
 
-`sdk.updateExporters(config)` 返回 `Promise<boolean>`。SDK 已关闭、正在重新配置、配置解析或 Exporter 构建失败、Provider 固定项不同，或切换前 Provider flush 失败或超时时返回 `false`。只允许修改 `endpoint`、`protocol`、`headers`、`exportTimeoutMillis` 与 TLS 凭据。Provider 固定项为 `serviceName`、`metricIntervalMillis`、`histogramAggregation`、`captureA2aPayloads`、`redactSensitiveData`、`spanBatch`、`logBatch`。`enabled` 既不比较也不应用。
+`sdk.updateExporters(config)` 返回 `Promise<boolean>`。SDK 已关闭、正在重新配置、配置解析或 Exporter 构建失败、Provider 固定项不同，或切换前 Provider flush 失败或超时时返回 `false`。只允许修改 `endpoint`、`protocol`、`headers`、`exportTimeoutMillis` 与 TLS 凭据。Provider 固定项为 `serviceName`、`metricIntervalMillis`、`histogramAggregation`、`captureA2aPayloads`、`redactSensitiveData`、`spanBatch`、`logBatch`、`sampler`、`samplerArg`。`enabled` 既不比较也不应用。
 
 方法先构建替换 Exporter、刷新当前 Provider，再一次性替换三个 Exporter。切换前 flush 使用替换配置的 `exportTimeoutMillis`；为 `0` 时使用 30000 毫秒。若 flush 失败或超时，或刷新期间 SDK 关闭，新 Exporter 会被关闭，更新失败且不会安装。安装完成后，旧 Exporter 关闭失败会让更新返回 `false`，但不会回滚替换；`diagnosticSummary()` 反映当前生效配置。已退役 Exporter 会等待在途导出完成后再关闭。
 

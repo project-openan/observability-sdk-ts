@@ -10,7 +10,7 @@
 - Options resolve independently: an explicit `serviceName` does not prevent `endpoint` or `protocol` from coming from the environment.
 - Environment values are read when `start()` or `config.resolve(environ?)` runs. Changing `process.env` does not reconfigure a running SDK. `sdk.updateExporters(config)` resolves its argument again, but only export settings may change.
 - Explicit `headers` replace the entire environment header set rather than merging entries.
-- Invalid explicit values throw a `TypeError`; they do not silently fall back. Configuration errors name the setting and do not echo caller values.
+- For most settings, an invalid explicit value throws a `TypeError` and does not silently fall back. Trace sampler values are the exception: an unrecognized sampler name or an invalid ratio argument emits an OpenTelemetry diagnostic warning and uses the fallback default described in [Trace sampling](#trace-sampling). Configuration errors name the setting and do not echo caller values.
 - `config.resolve(environ?)` returns the resolved configuration; `config.diagnosticSummary(environ?)` returns the non-secret summary.
 
 ## Example
@@ -25,6 +25,8 @@ const config = new SdkConfig({
   headers: { authorization: "Bearer <token>" },
   trustedCertificate: "certs/collector-ca.pem",
   exportTimeoutMillis: 15000,
+  sampler: "parentbased_traceidratio",
+  samplerArg: 0.25,
   histogramAggregation: "explicit_bucket_histogram",
 });
 
@@ -42,6 +44,8 @@ $env:OTEL_EXPORTER_OTLP_PROTOCOL = 'http/protobuf'
 $env:OTEL_EXPORTER_OTLP_ENDPOINT = 'http://localhost:4318'
 $env:OTEL_METRIC_EXPORT_INTERVAL = '10000'
 $env:OTEL_EXPORTER_OTLP_TIMEOUT = '10000'
+$env:OTEL_TRACES_SAMPLER = 'parentbased_traceidratio'
+$env:OTEL_TRACES_SAMPLER_ARG = '0.25'
 ```
 
 ## Options
@@ -50,6 +54,8 @@ $env:OTEL_EXPORTER_OTLP_TIMEOUT = '10000'
 |---|---|---|---|
 | `endpoint` | `OTEL_EXPORTER_OTLP_ENDPOINT` | gRPC: `http://localhost:4317`; HTTP/protobuf: `http://localhost:4318` | Collector base URL. HTTP(S) only, with a host and no user info, query, or fragment; trailing slashes are trimmed. HTTP/protobuf appends `/v1/traces`, `/v1/metrics`, and `/v1/logs`. |
 | `protocol` | `OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc` | `grpc` or `http/protobuf`; case-insensitive. |
+| `sampler` | `OTEL_TRACES_SAMPLER` | `parentbased_always_on` | Trace sampler name; case-insensitive. Invalid values warn and fall back to `parentbased_always_on`. Fixed at startup. See [Trace sampling](#trace-sampling). |
+| `samplerArg` | `OTEL_TRACES_SAMPLER_ARG` | `1.0` | Sampling ratio in `[0, 1]` for `traceidratio` and `parentbased_traceidratio`; ignored for other samplers. Invalid or out-of-range values warn and fall back to `1.0`. Fixed at startup. |
 | `serviceName` | `OTEL_SERVICE_NAME` | `unknown_service` | Must be nonblank. Sets `service.name` and always overrides `OTEL_RESOURCE_ATTRIBUTES` `service.name`. |
 | `metricIntervalMillis` | `OTEL_METRIC_EXPORT_INTERVAL` | `60000` | Positive safe integer (`>= 1`); periodic metric export interval. |
 | `exportTimeoutMillis` | `OTEL_EXPORTER_OTLP_TIMEOUT` | `10000` | Non-negative safe integer; `0` means no exporter deadline. For periodic metrics, the effective reader timeout is bounded by `metricIntervalMillis`. |
@@ -61,6 +67,28 @@ $env:OTEL_EXPORTER_OTLP_TIMEOUT = '10000'
 | `captureA2aPayloads` | — | `true` | When false, omits A2A request/response attributes and replaces `message` log bodies with `[REDACTED]`. |
 | `redactSensitiveData` | — | `false` | When true, masks credentials and URL user/query/fragment details. |
 | `spanBatch`, `logBatch` | — | queue `2048`, batch `512`, span delay `5000`, log delay `1000`, export timeout `30000` | Each accepts `maxQueueSize`, `maxExportBatchSize`, `scheduleDelayMillis`, and `exportTimeoutMillis`. Queue and batch sizes must be positive safe integers with batch size no larger than queue size; delays and timeouts must be non-negative finite numbers and may be `0`. |
+
+## Trace sampling
+
+`sampler` and `samplerArg` configure the OpenTelemetry JS `TracerProvider` sampler. They follow the `OTEL_TRACES_SAMPLER` and `OTEL_TRACES_SAMPLER_ARG` conventions and affect traces only; metrics and logs are not sampled.
+
+| `sampler` value | OpenTelemetry sampler | `samplerArg` |
+|---|---|---|
+| `always_on` | `AlwaysOnSampler` | ignored |
+| `always_off` | `AlwaysOffSampler` | ignored |
+| `traceidratio` | `TraceIdRatioBasedSampler(arg)` | ratio in `[0, 1]`; default `1.0` |
+| `parentbased_always_on` (default) | `ParentBasedSampler(AlwaysOnSampler)` | ignored |
+| `parentbased_always_off` | `ParentBasedSampler(AlwaysOffSampler)` | ignored |
+| `parentbased_traceidratio` | `ParentBasedSampler(TraceIdRatioBasedSampler(arg))` | ratio in `[0, 1]`; default `1.0` |
+
+- Sampler names are case-insensitive. The explicit TypeScript `samplerArg` option must be a finite number in `[0, 1]`; the environment variable is parsed as a base-10 number (scientific notation is accepted). `0` samples no spans, `1` samples all spans, and an intermediate ratio samples a fraction determined by the trace ID.
+- An omitted ratio argument defaults to `1.0`. `samplerArg` is ignored and normalized to `1.0` for the other four samplers.
+- Explicit options take precedence over nonblank environment values, which take precedence over defaults. A blank environment value is treated as unset. `samplerArg` is read only when the resolved sampler is a ratio sampler; an explicit ratio sampler can therefore take its argument from `OTEL_TRACES_SAMPLER_ARG`.
+- Unlike other configuration errors, an unrecognized sampler name or an invalid or out-of-range argument logs an OpenTelemetry diagnostic warning and falls back to `parentbased_always_on` (invalid sampler) or `1.0` (invalid argument); it does not throw. An invalid explicit sampler therefore falls back to the default rather than to an environment value.
+- The parent-based samplers inherit the sampled flag from a valid parent span context; the root sampler decides when no parent exists. The SDK does not replace the application's global tracer provider, so this setting applies to spans created by the SDK and through its tracer provider getter, not to tracers obtained from a separate or global provider.
+- `sampler` and `samplerArg` are fixed at startup. `updateExporters()` rejects a change to either as a provider-fixed difference.
+- `diagnosticSummary()` always reports `sampler` and `samplerSource`; for ratio samplers it also reports `samplerArg` (as a decimal string) and `samplerArgSource`.
+- The OpenTelemetry JS SDK implements the six samplers above; `jaeger_remote` and `xray` are not supported and are treated as unrecognized. The Java core SDK v1.0.0 does not expose a sampler option.
 
 ## Headers
 
@@ -97,14 +125,14 @@ The resolved value is fixed at startup and is not changed by `updateExporters()`
 
 ## Diagnostics and live exporter updates
 
-`sdk.diagnosticSummary()` returns a frozen string map with these keys: `endpointOrigin`, `protocol`, `serviceName`, `metricInterval`, `exportTimeout`, `histogramAggregation`, `captureA2aPayloads`, `redactSensitiveData`, `endpointSource`, `protocolSource`, `serviceNameSource`, `metricIntervalSource`, `exportTimeoutSource`, `headersSource`, `histogramAggregationSource`, and `sdkVersion`.
+`sdk.diagnosticSummary()` returns a frozen string map with these keys: `endpointOrigin`, `protocol`, `serviceName`, `metricInterval`, `exportTimeout`, `histogramAggregation`, `captureA2aPayloads`, `redactSensitiveData`, `sampler`, `endpointSource`, `protocolSource`, `serviceNameSource`, `metricIntervalSource`, `exportTimeoutSource`, `headersSource`, `histogramAggregationSource`, `samplerSource`, and `sdkVersion`. When `sampler` is `traceidratio` or `parentbased_traceidratio`, the map also contains `samplerArg` and `samplerArgSource`.
 
 - `endpointOrigin` is the configured `scheme://authority` with the raw authority preserved (host casing and explicit default ports are not normalized). Endpoint paths, header values, and TLS material are omitted.
 - `metricInterval` and `exportTimeout` use Java `Duration.toString()` style: `60000` ms is `PT1M`, `3600000` ms is `PT1H`, `10000` ms is `PT10S`, `90000` ms is `PT1M30S`, and `0` ms is `PT0S`.
-- Sources are `builder`, `environment`, or `default`. For provider-fixed settings (`serviceName`, `metricInterval`, `histogramAggregation`), the reported sources remain the startup sources after `updateExporters()`; export-setting sources reflect the active configuration.
+- Sources are `builder`, `environment`, or `default`. For provider-fixed diagnostic fields (`serviceName`, `metricInterval`, `histogramAggregation`, `sampler`, `samplerArg`), the reported sources remain the startup sources after `updateExporters()`; export-setting sources reflect the active configuration.
 - `sdkVersion` is read from `package.json` and is `"unknown"` when unavailable.
 - `SdkConfig.diagnosticSummary(environ?)` returns the same configuration-only summary without `sdkVersion` or the provider-fixed source overrides.
 
-`sdk.updateExporters(config)` returns `Promise<boolean>` and replaces the exporters of the existing trace, metric, and log pipelines. It first builds replacement exporters, flushes current providers, then swaps all three exporters. Only `endpoint`, `protocol`, `headers`, `exportTimeoutMillis`, and TLS credentials may change. Provider-fixed settings are `serviceName`, `metricIntervalMillis`, `histogramAggregation`, `captureA2aPayloads`, `redactSensitiveData`, `spanBatch`, and `logBatch`. `enabled` is neither compared nor applied; use `sdk.setEnabled()` for the recording switch.
+`sdk.updateExporters(config)` returns `Promise<boolean>` and replaces the exporters of the existing trace, metric, and log pipelines. It first builds replacement exporters, flushes current providers, then swaps all three exporters. Only `endpoint`, `protocol`, `headers`, `exportTimeoutMillis`, and TLS credentials may change. Provider-fixed settings are `serviceName`, `metricIntervalMillis`, `histogramAggregation`, `captureA2aPayloads`, `redactSensitiveData`, `spanBatch`, `logBatch`, `sampler`, and `samplerArg`. `enabled` is neither compared nor applied; use `sdk.setEnabled()` for the recording switch.
 
 The update returns `false` when the SDK is closed or already reconfiguring, when configuration resolution or exporter construction fails, when provider-fixed settings differ, when the pre-swap provider flush fails or exceeds its timeout, or when the SDK closes during that flush. In the flush-failure and close-during-flush cases, replacement exporters are shut down and not installed. After installation, a failure to shut down an old exporter makes the update return `false` without rolling back the replacement; `diagnosticSummary()` reports the active configuration. In-flight exports finish before a retired exporter is shut down. `runtimeStatus().reconfiguring` is `true` while an update is in progress.

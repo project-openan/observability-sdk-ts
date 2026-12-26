@@ -23,6 +23,10 @@ SDK 先按随包 YAML 校验结构化输入，再创建 OpenTelemetry Span、Met
 
 SDK 不会替换应用的 TracerProvider，也不会自动埋点 A2A 传输。请通过 `observe.trace` 创建 Span，或配合外部实现使用低层辅助能力（`enrichA2ASpan`、`borrowA2ASpan`、`A2AStreamCancellation`）。`kind` 接受 `SignalKind` 值或对应的 OpenTelemetry `SpanKind` 数值。
 
+## Trace 采样
+
+SDK 将配置的采样器传给 OpenTelemetry JS `TracerProvider`。`always_on` 与 `always_off` 使用 `AlwaysOnSampler` 和 `AlwaysOffSampler`；`traceidratio` 使用 `TraceIdRatioBasedSampler(ratio)`；每个 `parentbased_*` 名称把对应的根采样器包装为 `ParentBasedSampler`。默认的 `parentbased_always_on` 会从有效的父 Span 上下文继承采样标志，并采样根 Span。采样发生在 Span 创建与处理之前，因此被丢弃的 Span 不会到达 SpanProcessor 或 Exporter；Metric 与 Log 不受该设置影响。优先级、校验与诊断信息见 [配置指南](配置指南.md#trace-采样)。
+
 ## Metric
 
 `observe.metric(metricId, value, attributes?, spanOrOptions?)` 记录配置的 Counter 或 Histogram 样本。Metric 类型与单位来自 YAML：

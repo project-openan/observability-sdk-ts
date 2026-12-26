@@ -189,12 +189,14 @@ if (saved) {
 
 ## OTLP 配置
 
-TypeScript 配置 API 中的时长单位为毫秒。显式 `SdkConfig` 选项优先于非空环境变量值，环境变量值优先于默认值；每个配置项独立解析。显式 `headers` 会整体替换环境变量 Header 集合，而不是与其合并。
+TypeScript 配置 API 中的时长单位为毫秒。显式 `SdkConfig` 选项优先于非空环境变量值，环境变量值优先于默认值；每个配置项独立解析。显式 `headers` 会整体替换环境变量 Header 集合，而不是与其合并。Trace 采样配置在输入无效时遵循 OpenTelemetry 回退语义，不抛出异常；见 [Trace 采样](#trace-采样)。
 
 | 字段 | 环境变量 | 默认值 |
 |---|---|---|
 | `endpoint` | `OTEL_EXPORTER_OTLP_ENDPOINT` | gRPC：`http://localhost:4317`；HTTP/protobuf：`http://localhost:4318` |
 | `protocol` | `OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc`，也支持 `http/protobuf` |
+| `sampler` | `OTEL_TRACES_SAMPLER` | `parentbased_always_on`；也支持 `always_on`、`always_off`、`traceidratio`、`parentbased_always_off` 与 `parentbased_traceidratio` |
+| `samplerArg` | `OTEL_TRACES_SAMPLER_ARG` | 比例采样器默认 `1.0`；其他采样器忽略该值 |
 | `serviceName` | `OTEL_SERVICE_NAME` | `unknown_service` |
 | `metricIntervalMillis` | `OTEL_METRIC_EXPORT_INTERVAL` | `60000` |
 | `exportTimeoutMillis` | `OTEL_EXPORTER_OTLP_TIMEOUT` | `10000`；`0` 表示不设置 Exporter 截止时间 |
@@ -219,6 +221,14 @@ TypeScript 配置 API 中的时长单位为毫秒。显式 `SdkConfig` 选项优
 
 该配置大小写不敏感。TypeScript 既支持显式 `histogramAggregation` 选项，也支持 `OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION` 环境变量；Java 仅通过环境变量提供。
 
+### Trace 采样
+
+`sampler` 与 `samplerArg` 通过 `OTEL_TRACES_SAMPLER`、`OTEL_TRACES_SAMPLER_ARG` 或显式选项配置 OpenTelemetry JS `TracerProvider` 的采样器。支持的名称包括 `always_on`、`always_off`、`traceidratio`、`parentbased_always_on`（默认）、`parentbased_always_off` 与 `parentbased_traceidratio`。名称大小写不敏感；JS SDK 不实现 `jaeger_remote` 与 `xray`。采样只影响 Trace，不影响 Metric 与 Log。
+
+`samplerArg` 是 `[0, 1]` 内的有限比例（显式选项为数值；环境变量按十进制数值解析，支持科学计数法）。默认值为 `1.0`，且只有解析后的采样器为 `traceidratio` 或 `parentbased_traceidratio` 时才读取；其他采样器忽略该值。`0` 不采样，`1` 采样全部，中间比例按 Trace ID 决定。基于父级的采样器会从有效的父 Span 上下文继承采样标志。
+
+无法识别的采样器名称或无效比例会输出 OpenTelemetry 诊断告警，并回退到 `parentbased_always_on` 或 `1.0`，而不是抛出异常；无效的显式值会回退到默认值，而不是环境变量值。`sampler` 与 `samplerArg` 在启动时固定，`updateExporters` 会拒绝修改它们。`diagnosticSummary()` 始终报告 `sampler` 与 `samplerSource`，对于比例采样器还报告 `samplerArg` 与 `samplerArgSource`。Java 核心 SDK v1.0.0 不提供采样器配置项。
+
 ### 实例标识
 
 Trace、Metric、Log 三个 Provider 共用同一个 Resource。`service.instance.id` 按 Java 规则解析：
@@ -236,7 +246,7 @@ Trace、Metric、Log 三个 Provider 共用同一个 Resource。`service.instanc
 
 - `sdk.isEnabled()` 与 `sdk.runtimeStatus()` 只反映记录开关。`runtimeStatus()` 返回冻结的 `{ enabled, closed, reconfiguring }` 快照。`close()` 后仍可调用 `setEnabled()`，`close()` 不会强制把 `enabled` 设为 false。开关关闭时不创建新信号。
 - `sdk.signalDefinitionVersions()` 返回冻结的 `{ a2at: "1.0.0", agent: "1.0.0", workflow: "1.0.0" }`。
-- `sdk.diagnosticSummary()` 返回冻结的字符串 map，包含 Java `SdkConfig` 键：`endpointOrigin`、`protocol`、`serviceName`、`metricInterval`、`exportTimeout`、`histogramAggregation`、`captureA2aPayloads`、`redactSensitiveData`、`endpointSource`、`protocolSource`、`serviceNameSource`、`metricIntervalSource`、`exportTimeoutSource`、`headersSource`、`histogramAggregationSource` 与 `sdkVersion`。`endpointOrigin` 保留配置的原始 authority（`scheme://authority`，保留主机大小写与显式默认端口），不是 URL 归一化后的 origin。`metricInterval` 与 `exportTimeout` 使用 Java `Duration.toString()` 风格，例如 `PT1M`、`PT1H`、`PT10S`、`PT1M30S`、`PT0S`。对于 Provider 固定项（`serviceName`、`metricInterval`、`histogramAggregation`），`updateExporters` 后报告的来源仍是启动时的来源；导出配置项的来源反映当前生效配置。`sdkVersion` 从 `package.json` 读取，不可用时为 `"unknown"`。不包含 Endpoint 路径、Header 或 TLS 材料。
+- `sdk.diagnosticSummary()` 返回冻结的字符串 map，包含 Java `SdkConfig` 键以及 TypeScript 采样器键：`endpointOrigin`、`protocol`、`serviceName`、`metricInterval`、`exportTimeout`、`histogramAggregation`、`captureA2aPayloads`、`redactSensitiveData`、`sampler`、`endpointSource`、`protocolSource`、`serviceNameSource`、`metricIntervalSource`、`exportTimeoutSource`、`headersSource`、`histogramAggregationSource`、`samplerSource` 与 `sdkVersion`。对于比例采样器，还包含 `samplerArg` 与 `samplerArgSource`。`endpointOrigin` 保留配置的原始 authority（`scheme://authority`，保留主机大小写与显式默认端口），不是 URL 归一化后的 origin。`metricInterval` 与 `exportTimeout` 使用 Java `Duration.toString()` 风格，例如 `PT1M`、`PT1H`、`PT10S`、`PT1M30S`、`PT0S`。对于 Provider 固定项的诊断字段（`serviceName`、`metricInterval`、`histogramAggregation`、`sampler`、`samplerArg`），`updateExporters` 后报告的来源仍是启动时的来源；导出配置项的来源反映当前生效配置。`sdkVersion` 从 `package.json` 读取，不可用时为 `"unknown"`。不包含 Endpoint 路径、Header 或 TLS 材料。
 - `sdk.exportFailureCounts()` 返回冻结的累计失败导出批次数 `{ trace, metric, log }`，不会因 `flush()` 或 `updateExporters()` 清零。
 - `sdk.flush(timeoutMillis?)` / `sdk.forceFlush(timeoutMillis?)` 在 Provider `forceFlush` 失败或超时，或自上次 flush 以来有 Exporter 失败时返回 `false`。`sdk.close()` 幂等，并刷新、关闭 Provider。
 
@@ -244,7 +254,7 @@ Trace、Metric、Log 三个 Provider 共用同一个 Resource。`service.instanc
 
 ### 替换 Exporter
 
-`sdk.updateExporters(config)` 会先构建替换 Exporter、刷新当前 Provider，再替换既有 Trace、Metric、Log 管线使用的 Exporter。SDK 已关闭、正在重新配置、配置无法解析、Exporter 构建失败、Provider 固定项不同、切换前 Provider flush 失败或超时，或该 flush 期间 SDK 被关闭时，返回 `false`。只允许修改 `endpoint`、`protocol`、`headers`、`exportTimeoutMillis` 与 TLS 凭据。Provider 固定项包括 `serviceName`、`metricIntervalMillis`、`histogramAggregation`、`captureA2aPayloads`、`redactSensitiveData`、`spanBatch` 和 `logBatch`。`enabled` 既不比较也不应用。
+`sdk.updateExporters(config)` 会先构建替换 Exporter、刷新当前 Provider，再替换既有 Trace、Metric、Log 管线使用的 Exporter。SDK 已关闭、正在重新配置、配置无法解析、Exporter 构建失败、Provider 固定项不同、切换前 Provider flush 失败或超时，或该 flush 期间 SDK 被关闭时，返回 `false`。只允许修改 `endpoint`、`protocol`、`headers`、`exportTimeoutMillis` 与 TLS 凭据。Provider 固定项包括 `serviceName`、`metricIntervalMillis`、`histogramAggregation`、`captureA2aPayloads`、`redactSensitiveData`、`spanBatch`、`logBatch`、`sampler` 与 `samplerArg`。`enabled` 既不比较也不应用。
 
 如果在切换前 flush 期间 SDK 被关闭，新 Exporter 会被关闭，更新失败且不会安装。安装完成后，旧 Exporter 关闭失败会让更新返回 `false`，但不会回滚替换；`diagnosticSummary()` 反映当前生效的配置。已退役 Exporter 会等待在途导出完成后再关闭。
 
