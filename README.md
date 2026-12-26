@@ -23,7 +23,7 @@ This package targets behavioral parity with the Java core SDK v1.0.0 (`observabi
 - The three YAML files under [src/config](src/config) are byte-for-byte copies of the Java v1.0.0 Chinese resources (`a2at.yaml`, `agent.yaml`, `workflow.yaml`, version `1.0.0`).
 - Validation, attribute conversion, redaction, A2A payload policy, diagnostic reasons, metric dimensions, config resolution, instance identity, runtime lifecycle, histogram views, and exporter replacement follow the Java core behavior.
 - SDK-created traces, metrics, and logs use the `a2at.observability` instrumentation scope name, matching Java.
-- Java-only adapter modules (`observability-sdk-a2a-java` and `observability-sdk-log4j2`) are **not** ported into the core. The optional in-repo `openan-observability-sdk-a2a` package (see the [A2A adapter integration guide](doc/en/a2a-integration.md)) observes the official A2A JavaScript SDK through its `A2APlugin` hooks and keeps the core independent of A2A. Portable core capabilities for other external OpenTelemetry/A2A implementations are provided: `enrichA2ASpan`, `borrowA2ASpan`, `A2AStreamCancellation`, and low-level provider getters.
+- Java-only adapter modules (`observability-sdk-a2a-java` and `observability-sdk-log4j2`) are **not** ported into the core. The optional in-repo `openan-observability-sdk-a2a` package (see the [A2A adapter integration guide](doc/en/a2a-integration.md)) wraps the published `@a2a-js/sdk` 1.3.x `Transport` and `A2ARequestHandler` interfaces and keeps the core independent of A2A. Portable core capabilities for other external OpenTelemetry/A2A implementations are provided: `enrichA2ASpan`, `borrowA2ASpan`, `A2AStreamCancellation`, and low-level provider getters.
 - Parity is behavioral, not a source-level clone. TypeScript uses promise-based lifecycle calls, plain option objects, and callback-based context scoping; the current OpenTelemetry JS Metrics SDK does not export exemplars. See the [Java to TypeScript API mapping](doc/en/api-reference.md) and the known limitations there before porting Java code.
 
 ## Signal coverage
@@ -142,7 +142,7 @@ For external A2A implementations that own their spans:
 
 See [examples/low_level_a2a.ts](examples/low_level_a2a.ts).
 
-The optional in-repo `openan-observability-sdk-a2a` package (in `a2a/`) records calls from the official A2A JavaScript SDK through its `A2APlugin` hooks, without changing the core package. It is not published separately on npm and requires an `@a2a-js/sdk` build with the plugins entry point; published 1.3.0 alone does not provide `A2APlugin`. See the [A2A adapter integration guide](doc/en/a2a-integration.md) for the pinned local SDK preparation, client and server registration, and recorded content.
+The optional in-repo `openan-observability-sdk-a2a` package (in `a2a/`) wraps official `@a2a-js/sdk` 1.3.x `Transport` and `A2ARequestHandler` instances without changing the core package. Use `observeA2ATransport` (or `observeA2ATransportFactory` for `ClientFactory`) on the client and `observeA2ARequestHandler` on the server; no plugin entry point or unreleased SDK build is required. See the [A2A adapter integration guide](doc/en/a2a-integration.md) for installation, wiring, and recorded content.
 
 ## Trace context propagation
 

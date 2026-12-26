@@ -1,312 +1,196 @@
 # A2A 集成指南
 
-[English](../en/a2a-integration.md) · [信号目录](信号目录.md) · [API 参考](API参考.md) · [OTel 映射说明](OTel映射说明.md)
+本指南介绍仓库内可选适配包 `openan-observability-sdk-a2a`（`a2a/` 目录）。它通过官方
+`@a2a-js/sdk` 1.3.x 已发布的 `Transport` 与 `A2ARequestHandler` 公开接口观测 A2A 调用。
+官方 `Client`、`ClientFactory`、请求处理器、HTTP/Express/gRPC 服务端 Transport 与流
+生命周期继续完成实际工作；核心 `openan-observability-sdk` 不依赖 A2A。
 
-本指南介绍仓库内的可选包 `openan-observability-sdk-a2a`（`a2a/` 目录）。它实现官方 `@a2a-js/sdk` 的 `A2APlugin` 钩子，通过 OpenAN `Observability` 门面记录 A2A 调用。适配包只负责观测：官方 SDK 的 `Client`、`DefaultRequestHandler`、Transport、Handler 与流生命周期完成实际工作。它不重复实现客户端、传输层或请求处理器，核心包 `openan-observability-sdk` 也不依赖 A2A。
-
-适配包是仓库内的可选包，尚未单独发布到 npm，也不属于核心包 `openan-observability-sdk` 的发布内容。
-
-> **依赖现状。** npm 当前发布的 `@a2a-js/sdk` 1.3.0 **尚未包含** `@a2a-js/sdk/plugins` 入口或 `A2APlugin`。官方仓库 `main` 分支的提交 `e324a1c57ebedc0eda1d66871883cb9959ed1dc4` 已包含该 API（该提交的 `package.json` 版本仍为 1.3.0）。适配包以这一 API 为目标，因此需要官方后续发布包含 plugins 入口的版本，或使用下文介绍的内部 tarball 安装方式。peer 依赖 `>=1.3.0 <2` 只表示目标 A2A SDK 代际；仅安装 npm 1.3.0 不能运行本适配包。
-
-## 兼容性
+## 兼容性与安装
 
 | 组件 | 要求 |
-| --- | --- |
-| Node.js | 22.15.0 或更高版本 |
+|---|---|
+| Node.js | >= 22.15.0 |
+| 官方 A2A SDK | `@a2a-js/sdk` >= 1.3.0 < 2（已用 npm 1.3.0 验证） |
 | OpenAN 核心 | `openan-observability-sdk` ^1.0.0 |
-| 官方 A2A SDK | 包含 `@a2a-js/sdk/plugins` 的 `@a2a-js/sdk`；适配包以官方提交 `e324a1c57ebedc0eda1d66871883cb9959ed1dc4` 为目标 |
+| 适配包 | 本仓库 `openan-observability-sdk-a2a` 1.0.0 |
 
-## 内部试用安装（正式发布前）
+适配包只使用 npm 已发布的 `@a2a-js/sdk@1.3.0` 中的公开 API，不需要 plugins 入口、
+未发布的官方构建或安装期准备脚本。
 
-适配包**不发布到 npm**。在官方发布包含 `plugins` 入口的 `@a2a-js/sdk` 前，内部使用方应安装固定提交构建出的本地 tarball，而不是把 `a2a/` 作为 workspace 包依赖。
-
-在仓库根目录安装依赖（根目录 `npm install`，以及 `npm --prefix a2a install --no-package-lock`）后，执行一次：
-
-```sh
-npm --prefix a2a run test:consumer
-```
-
-该命令会构建固定提交的官方 SDK、核心与适配包，在全新的临时项目中安装这三个 tarball，并验证运行时 trace 传播与 TypeScript 类型。生成的 tarball 位于 `a2a/.cache/`：
-
-- `a2a-js-sdk-e324a1c57ebe.tgz`
-- `consumer-pack/openan-observability-sdk-1.0.0.tgz`
-- `consumer-pack/openan-observability-sdk-a2a-1.0.0.tgz`
-
-在业务应用中一次安装这三个 tarball：
+先构建核心包，再构建适配包：
 
 ```sh
-npm install \
-  /path/to/observability-sdk-ts/a2a/.cache/a2a-js-sdk-e324a1c57ebe.tgz \
-  /path/to/observability-sdk-ts/a2a/.cache/consumer-pack/openan-observability-sdk-1.0.0.tgz \
-  /path/to/observability-sdk-ts/a2a/.cache/consumer-pack/openan-observability-sdk-a2a-1.0.0.tgz
-```
+npm install
+npm run build
 
-应用代码与下文[注册插件](#注册插件)相同。业务应用必须只保留一份 `@a2a-js/sdk`：npm 上已发布的 1.3.0 没有 `./plugins` 导出，混装可能让插件类型和运行时钩子引用不同副本。在 workspace/monorepo 中，为所有包配置 overrides/resolutions 将 `@a2a-js/sdk` 指向该 tarball，再用 `npm ls @a2a-js/sdk`（或所用包管理器的等价命令）确认已去重。不要把 `prepare:a2a-sdk` 接入业务应用的安装脚本；它只用于仓库开发。
-
-### 发布策略
-
-在官方尚未发布所需的 `@a2a-js/sdk/plugins` API 前，不要发布本适配包。官方发布后：将 peer 与 dev 依赖更新为该版本，让构建/测试不再需要固定提交的准备脚本，针对已发布包验证后再发布核心与适配包，并把上述内部安装说明替换为从 npm 注册表安装：`npm install @a2a-js/sdk@<版本> openan-observability-sdk openan-observability-sdk-a2a`。
-
-## 本地构建与测试
-
-适配包的 devDependency `openan-observability-sdk: file:..` 指向仓库根目录。请先构建核心，使 `openan-observability-sdk/dist` 存在：
-
-```sh
-# 在仓库根目录执行
+cd a2a
 npm install
 npm run build
 ```
 
-然后安装并构建适配包。`npm install --no-package-lock` 会先安装 npm 发布的 `@a2a-js/sdk` 1.3.0（没有 plugins 入口）；下面的准备步骤会用固定官方提交的本地构建替换 `a2a/node_modules` 中的该副本。
+在业务应用中通过 workspace 或 file 依赖引用构建后的包。`a2a/` 下的
+`npm run test:consumer` 会打包两个本地包，与已发布的 `@a2a-js/sdk@1.3.0` 一起安装到
+临时项目，验证运行时行为、TypeScript 消费方式以及每个包只有一个副本。
+
+## 观测客户端
+
+包装官方 Transport，再传给官方 `Client`：
+
+```ts
+import { Client } from "@a2a-js/sdk/client";
+import { observeA2ATransport } from "openan-observability-sdk-a2a";
+
+const transport = observeA2ATransport(baseTransport, observe, options);
+const client = new Client(transport, agentCard);
+```
+
+`new OpenanA2ATransport(baseTransport, observe, options)` 是对应的类形式。包装器保留
+`protocolName`、`protocolVersion`、所有 Transport 方法与原始载荷。
+
+Transport 由 `ClientFactory` 创建时，包装 TransportFactory：
+
+```ts
+import { ClientFactory } from "@a2a-js/sdk/client";
+import { observeA2ATransportFactory } from "openan-observability-sdk-a2a";
+
+const factory = new ClientFactory({
+  transports: [observeA2ATransportFactory(baseFactory, observe, options)],
+});
+const client = await factory.createFromAgentCard(agentCard);
+```
+
+工厂包装器委托 `create(url, agentCard)`，并包装每次返回的 Transport。已经构造完成的
+`Client` 不会被追溯包装。
+
+## 观测服务端
+
+在把官方请求处理器交给服务端 Transport 前先包装它：
+
+```ts
+import { DefaultRequestHandler } from "@a2a-js/sdk/server";
+import { observeA2ARequestHandler } from "openan-observability-sdk-a2a";
+
+const baseHandler = new DefaultRequestHandler(agentCard, taskStore, executor);
+const handler = observeA2ARequestHandler(baseHandler, observe, options);
+```
+
+`new OpenanA2ARequestHandler(baseHandler, observe, options)` 是对应的类形式。把返回的
+handler 交给官方 Express、HTTP 或 gRPC 服务端 Transport。包装器实现
+`A2ARequestHandler` 并委托全部操作，官方服务端继续负责路由与执行。
+
+`getAgentCard()` 与 `getAuthenticatedExtendedAgentCard()` 原样透传且不观测：核心信号
+目录只在客户端侧记录 `GetExtendedAgentCard`。
+
+## 操作与遥测
+
+| 官方操作 | 侧 | Span 名称 | 流式 |
+|---|---|---|---|
+| `sendMessage` | 客户端 + 服务端 | `SendMessage` | 否 |
+| `sendMessageStream` | 客户端 + 服务端 | `SendStreamingMessage` | 是 |
+| `getTask` | 客户端 + 服务端 | `GetTask` | 否 |
+| `listTasks` | 客户端 + 服务端 | `ListTasks` | 否 |
+| `cancelTask` | 客户端 + 服务端 | `CancelTask` | 否 |
+| `createTaskPushNotificationConfig` | 客户端 + 服务端 | `CreateTaskPushNotificationConfig` | 否 |
+| `getTaskPushNotificationConfig` | 客户端 + 服务端 | `GetTaskPushNotificationConfig` | 否 |
+| `listTaskPushNotificationConfig`（服务端为 `listTaskPushNotificationConfigs`） | 客户端 + 服务端 | `ListTaskPushNotificationConfigs` | 否 |
+| `deleteTaskPushNotificationConfig` | 客户端 + 服务端 | `DeleteTaskPushNotificationConfig` | 否 |
+| `getExtendedAgentCard` | 仅客户端 | `GetExtendedAgentCard` | 否 |
+| `resubscribeTask`（服务端为 `resubscribe`） | 客户端 + 服务端 | `SubscribeToTask` | 是 |
+
+- 每个操作创建一个以操作名命名的 `CLIENT` 或 `SERVER` Span。成功以 `OK` 结束；失败以
+  `ERROR` 结束并记录 `error.type`，异常实例还记录 exception 事件。原错误与载荷原样
+  抛出/返回。
+- 客户端一元调用记录以秒为单位的 `gen_ai.client.operation.duration`。客户端流式调用
+  同时记录该 Metric 与 `gen_ai.agent.a2a.streaming.duration`，维度为
+  `operation.name`，失败时另含 `error.type`。服务端调用只记录 Span。
+- 流式调用为每个产出事件创建一个 `<operation>-event` 子 Span，并创建一个
+  `<operation>-end` 子 Span。提前关闭迭代器仍会结束 event、end 与主 Span，并关闭源
+  迭代器。流创建失败会记录主 Span 与 end Span，不产生 event Span。
+- SDK 被禁用时，包装后的调用原样执行，不记录 Span、Metric 或 Trace Header。
+
+## Trace 上下文传播
+
+客户端适配器创建 `CLIENT` Span，复制 `RequestOptions.serviceParameters`，并加入当前
+Span 的 W3C `traceparent` 与 `tracestate` Header；不修改调用方传入的原始对象。
+
+服务端从 `ServerCallContext.state.get("headers")` 读取 Header，兼容 Express/HTTP
+Transport 传入的 Node 请求头对象与 gRPC Transport 传入的 metadata Map，Header 名称
+按大小写不敏感匹配。没有有效 W3C Header 时，`SERVER` Span 从 `ROOT_CONTEXT` 开始，
+不继承无关的工作线程 Span。
+
+若调用方已有 active Span，`CLIENT` Span 是其子 Span；每次调用结束后恢复原 active
+上下文，出错时同样恢复。
+
+## 属性与扩展钩子
+
+协议属性按可用性包含任务、上下文、消息、角色、推送通知、产物、扩展、传输、协议与
+用量标识。不记录消息正文、提示文本或产物。扩展属性只在核心信号目录允许的位置生效，
+流事件 Span 只继承受支持的子集。
+
+通过包装工厂或构造器的可选第三个参数传入 `A2AObservabilityOptions`：
+
+```ts
+import type { A2AObservabilityOptions } from "openan-observability-sdk-a2a";
+
+const options: A2AObservabilityOptions = {
+  attributeProvider(operation, request, side) {
+    // 返回应用已知的属性；返回 undefined 表示只用协议属性。
+    return undefined;
+  },
+  responseObserver(operation, request, response, span) {
+    // 在 Span 打开期间调用；可补充属性，但不要关闭 Span。
+  },
+};
+```
+
+- `attributeProvider` 在每次观测调用创建主 Span 前调用一次。返回值按核心目录与扩展
+  定义校验；未知字段、不可用字段、被整体拒绝的属性集或抛出异常都会记录警告，并回退
+  到仅协议属性。协议派生字段优先于 Provider 返回值。
+- `responseObserver` 在每个流事件 Span、流结束时的 end Span 与主 Span，以及成功的一元
+  结果上调用。回调运行时观测 Span 为当前 Span。抛出的异常会记录警告并被吞掉，不影响
+  A2A 结果。Span 由适配器管理，在回调结束后关闭。
+- 包装器警告通过 `@opentelemetry/api` diag logger 输出，前缀为
+  `OpenAN A2A observability:`。
+
+## 与 Java 的对应关系
+
+Java 的 `observability-sdk-a2a-java` 模块包装官方 Java 对象，也可与官方 OpenTelemetry
+装饰器组合。TypeScript 适配包通过已发布 JavaScript SDK 的公开扩展点承担相同职责：
+
+| Java 适配器 | TypeScript 对应能力 |
+|---|---|
+| `ObservedClientTransport` | `observeA2ATransport` / `OpenanA2ATransport`，以及用于 `ClientFactory` 的 `observeA2ATransportFactory` |
+| `ObservedRequestHandler` | `observeA2ARequestHandler` / `OpenanA2ARequestHandler` |
+| `ObservedServerPublisher` 流生命周期 | 包装后的客户端/服务端流生成器管理的 event 与 end 子 Span |
+| `A2AClientSpanEnricher` / `A2AServerSpanEnricher` | 核心 `enrichA2ASpan` / `borrowA2ASpan` 供其他埋点使用；本适配包还提供可选 `responseObserver` |
+| `ObservedHttpHandler` | 在把官方请求处理器交给任意服务端 Transport 前包装它 |
+
+TypeScript SDK 1.3.0 没有官方插件钩子，因此适配器包装公开的 `Transport` 与
+`A2ARequestHandler` 接口，而不是注册回调。这样也能观测发生在拦截器回调之外的
+Transport 失败与流提前关闭。
+
+## 开发与验证
 
 ```sh
 cd a2a
-npm install --no-package-lock
-npm run prepare:a2a-sdk   # 可选：构建并安装固定提交的官方 SDK
-npm run build
 npm run typecheck
+npm run build
 npm test
+npm run test:consumer
 ```
 
-- `npm run build` 先运行准备脚本，再用 TypeScript 编译到 `a2a/dist`。
-- `npm run typecheck` 先运行准备脚本，再执行 `tsc --noEmit`。
-- `npm test` 先构建，再运行 `a2a/test` 下的适配包测试。
-- 可以单独执行 `npm run prepare:a2a-sdk`；`build`、`typecheck` 与 `test` 都会自动调用同一脚本。
-- 准备脚本自行解析路径，因此也可在仓库根目录通过 `npm --prefix a2a ...` 执行这些脚本。
+`npm test` 针对 npm 已发布的 `@a2a-js/sdk@1.3.0` 运行 33 个 `node:test` 用例。
+`npm run test:consumer` 构建并打包核心包与适配包，把它们与 `@a2a-js/sdk@1.3.0` 安装到
+临时项目，运行客户端/服务端冒烟测试并检查 TypeScript 消费者类型。
 
-### 本地 SDK 的准备流程
+## 限制
 
-`a2a/scripts/prepare-a2a-sdk.mjs` 会检查 `node_modules/@a2a-js/sdk/dist/plugins`。如果不存在，脚本会：
+- 只观测上表所列的已发布 `@a2a-js/sdk` 1.3.x `Transport` 与 `A2ARequestHandler` 操作。
+- 服务端调用不产生 Metric；`getAgentCard` 与 `getAuthenticatedExtendedAgentCard` 不产生
+  遥测。
+- 不采集消息正文、提示或产物。
+- 当前 OpenTelemetry JS Metrics Exporter 不支持 exemplars。
+- 适配器不追溯包装已构造的 `Client`，也不安装全局埋点；每个客户端/服务端对象都必须用
+  包装后的 Transport 或 Handler 创建。
 
-1. 把固定提交的官方仓库 fetch 到 `a2a/.cache/a2a-js`；
-2. 在该目录执行 `npm ci --ignore-scripts` 与 `npm run build`；
-3. 把 SDK 打包为 `a2a/.cache/a2a-js-sdk-e324a1c57ebe.tgz`；
-4. 通过 `npm install --no-save --no-package-lock` 把 tarball 安装到适配包的 `node_modules`。
-
-首次运行需要 `git` 与网络访问。后续运行会复用已安装的构建或缓存的 tarball。脚本不会改写 `package.json` 或生成 lockfile，`a2a/.cache` 已被 git 忽略，不会入库。再次执行 `npm install --no-package-lock` 可能把已发布的 1.3.0 覆盖回来；下一次 `build`、`typecheck` 或 `test` 会自动重新安装准备好的 SDK。
-
-`prepare:a2a-sdk` 脚本只用于本仓库的开发与测试，不是业务应用的安装方式。官方发布包含 plugins API 的版本前，业务应用应使用上文“内部试用安装（正式发布前）”中的三个本地 tarball；官方发布后，再从 npm 安装 `@a2a-js/sdk@<版本>`、`openan-observability-sdk` 与 `openan-observability-sdk-a2a`。
-
-## 注册插件
-
-`createA2APlugin(observe, options)` 返回一个 `A2APlugin`；`new OpenanA2APlugin(observe, options)` 是同一个类。插件绑定到传入的 `Observability` 门面。在官方客户端或处理器上注册一次后，通过该对象进行的每次调用都会被观测。
-
-```ts
-import { ObservabilitySdk } from "openan-observability-sdk";
-import { createA2APlugin } from "openan-observability-sdk-a2a";
-import type { AgentCard } from "@a2a-js/sdk";
-import {
-  Client,
-  ClientFactory,
-  ClientFactoryOptions,
-  type Transport,
-} from "@a2a-js/sdk/client";
-import {
-  DefaultRequestHandler,
-  type AgentExecutor,
-  type TaskStore,
-} from "@a2a-js/sdk/server";
-
-// 应用对象：替换为真实的 transport、agent card、TaskStore 与 AgentExecutor。
-declare const transport: Transport;
-declare const agentCard: AgentCard;
-declare const taskStore: TaskStore;
-declare const agentExecutor: AgentExecutor;
-
-const sdk = ObservabilitySdk.start({ serviceName: "diagnosis-agent" });
-const observe = sdk.observe();
-const knownTaskTypes = new Map<unknown, string>();
-
-const plugin = createA2APlugin(observe, {
-  attributeProvider(operation, request) {
-    // 只返回应用已知的属性；不要返回消息正文、凭据或无法低成本获取的载荷字段。
-    if (operation !== "SendMessage" && operation !== "SendStreamingMessage") {
-      return undefined;
-    }
-    const taskType = knownTaskTypes.get(request);
-    return taskType === undefined
-      ? undefined
-      : { "extension.name": "task-t", "task.type": taskType };
-  },
-  responseObserver(operation, _request, _response, span) {
-    // 调用时 span 仍处于打开状态且为当前 Span。可按需补充被接受的属性，
-    // 但绝不能调用 span.end() 或 span.close()：Span 生命周期由插件管理。
-    if (operation === "GetTask") {
-      span.attributes({ "gen_ai.agent.id": "diagnosis-agent" });
-    }
-  },
-});
-
-// 客户端：通过该 Client 进行的每次调用都会被观测。
-const client = new Client(transport, agentCard, { plugins: [plugin] });
-
-// 也可以通过工厂注册。
-const factory = new ClientFactory(
-  ClientFactoryOptions.createFrom(ClientFactoryOptions.default, {
-    clientConfig: { plugins: [plugin] },
-  }),
-);
-
-// 服务端：在目标 SDK 提交中，options 是构造函数的最后一个参数；
-// 前面的可选依赖可以按实际需要传入。
-const handler = new DefaultRequestHandler(
-  agentCard,
-  taskStore,
-  agentExecutor,
-  undefined,
-  undefined,
-  undefined,
-  undefined,
-  undefined,
-  { plugins: [plugin] },
-);
-
-// 在应用中使用 `client` / `factory.createFromAgentCard(agentCard)` 与
-// `handler`。应用退出时按生命周期调用 sdk.flush() 与 sdk.close()。
-```
-
-说明：
-
-- 通过官方 `Client` 配置的 `{ plugins: [plugin] }`、`ClientFactoryOptions.clientConfig.plugins` 或 `DefaultRequestHandlerOptions.plugins` 注册插件。工厂的 `createFrom` 会合并插件数组。
-- 目标提交中的官方 `DefaultRequestHandler` 构造函数把 options 对象放在第九个（最后一个）参数：依次为 `agentCard`、`taskStore`、`agentExecutor`、`eventBusManager`、`pushNotificationStore`、`pushNotificationSender`、`extendedAgentCardProvider`、`agentCardSignatureGenerator`、`options`。实际使用的可选依赖请传入对应位置。plugins API 尚未正式发布，正式发布前可能调整；请针对所准备的 SDK 版本核对构造函数与选项字段。
-- 绑定到同一个 `observe` 门面的插件实例可以同时交给客户端和服务端。每次调用的状态保存在以官方 `RequestOptions`（客户端）与 `ServerCallContext`（服务端）对象为 key 的 `WeakMap` 中，插件不使用全局状态；多个客户端或处理器可以共享实例，也可以分别使用不同实例。
-- 插件只读取和记录。传给官方 SDK 的请求、响应、流事件与错误不会被替换。
-
-## 记录内容
-
-| 操作 | 侧 | Span | Metric |
-| --- | --- | --- | --- |
-| 所有支持的操作 | 客户端 | 主 Span `<operation>`（CLIENT） | `gen_ai.client.operation.duration` |
-| `SendStreamingMessage`、`SubscribeToTask` | 客户端 | 外加每个事件的 `<operation>-event` CLIENT 子 Span 与结束时的 `<operation>-end` CLIENT 子 Span | 外加 `gen_ai.agent.a2a.streaming.duration` |
-| 除 `GetExtendedAgentCard` 外所有支持的操作 | 服务端 | 主 Span `<operation>`（SERVER） | 无 |
-| `SendStreamingMessage`、`SubscribeToTask` | 服务端 | 外加 `<operation>-event` 与 `<operation>-end` SERVER 子 Span | 无 |
-
-支持的 11 个操作为 `SendMessage`、`SendStreamingMessage`、`GetTask`、`ListTasks`、`CancelTask`、`CreateTaskPushNotificationConfig`、`GetTaskPushNotificationConfig`、`ListTaskPushNotificationConfigs`、`DeleteTaskPushNotificationConfig`、`GetExtendedAgentCard` 与 `SubscribeToTask`。
-
-Span 与 Metric 行为：
-
-- 主 Span 在调用前启动，在一元结果返回或流结束时结束。事件与结束子 Span 以主 Span 为显式父级，kind 与主 Span 相同（CLIENT 或 SERVER）。
-- 每个事件子 Span 携带 `operation.name`、下表映射的事件属性，以及事件允许的 provider 属性；事件被观测到时立即关闭并标记为 OK。之后发生的流失败不会修改已经关闭的事件 Span。
-- `-end` 子 Span 只用于流式操作，携带 `operation.name` 及失败时的 `error.type`，不接收 provider 属性。成功时主 Span 与结束 Span 均为 OK；失败时两者均为 ERROR。`Error` 实例会传给 `ObservationSpan.error(error)` 并附带 `exception` 事件；其他抛出的值只设置 ERROR 状态。
-- 失败的主 Span、结束 Span 与客户端 Metric 维度上的 `error.type`：`Error` 取错误类名（回退到 `name` 或 `Error`），非 `Error` 值取 `typeof error`。
-- 客户端 Metric 单位为秒。每次客户端调用（一元与流式）记录 `gen_ai.client.operation.duration`；流式调用额外记录 `gen_ai.agent.a2a.streaming.duration`。两者都在调用结束时记录一次。维度为 `operation.name`，失败时增加 `error.type`；核心会自动补充 `gen_ai.system=a2a`。服务端只记录 Span，不记录时长 Metric，与 Java 适配器一致。
-
-状态、取消与流提前结束：
-
-- 调用成功时主 Span 为 OK（流式调用还包括结束 Span）。失败时主 Span 为 ERROR，流式调用的结束 Span 同样为 ERROR；两者以及客户端 Metric 维度都会添加 `error.type`。因此，在产生若干事件后发生的传输层流失败会在主 Span 与结束 Span 上报告 ERROR，而先前的事件 Span 保持 OK。
-- `CancelTask` 是普通一元操作，按其他支持方法一样记录。流事件中的已取消任务状态映射为 `task.status.state=canceled`。插件不会设置核心的 `a2a.stream.cancelled` 属性，也不会打开 `A2AStreamCancellation` 作用域。
-- 如果客户端消费者提前停止拉取流（例如调用 `iterator.return()`），或服务端流被提前停止，官方 SDK 会让 `after` 钩子在不带错误的情况下到达。插件仍会结束事件、结束与主 Span，将结束和主 Span 标记为 OK，并记录不带 `error.type` 的客户端时长 Metric。如果取消或中止通过官方钩子以错误形式传出，则按失败处理。
-- SDK 被禁用（`observe.isEnabled()` 为 false）或创建的 Span 无效时，不产生 Span、Metric、Trace Header 注入或 observer 调用，协议调用保持不变。重新启用 SDK 后会恢复记录。
-
-## W3C 上下文传播
-
-客户端（`beforeClientRequest`）：
-
-- 复制 `request.options.serviceParameters`（不存在时从空对象开始），从新建的客户端 Span 向副本注入 `traceparent` 与 `tracestate`，再把副本赋回 `request.options.serviceParameters`。调用方原始的 service-parameters 对象不会被修改。
-- 副本中已有的非 Trace 条目（例如 authorization 或自定义 Header）会保留；其中的 W3C Trace Header 描述客户端 Span。SDK 被禁用或 Span 无效时不会注入 Header。
-- Header 属于官方请求选项的一部分，因此会到达通过所注册 `Client` 的每个官方 Transport 与每次流拉取。
-
-服务端（`beforeHandlerRun`）：
-
-- 只读取 `ServerCallContext.state.get("headers")` 中保存的值（官方默认上下文构建器使用的 key）里的 `traceparent` 与 `tracestate` 条目，Header 名称按大小写不敏感匹配。随后用 `TraceContextPropagation.extract` 从 `ROOT_CONTEXT` 开始提取远端上下文。
-- SERVER Span 在该提取出的上下文中创建，因此有效的客户端 Trace 会成为其父级。没有 Header 或没有有效 Trace Header 时，SERVER Span 是根 Span，绝不会继承无关的工作线程当前上下文。
-- authorization Header、Cookie、消息正文、metadata 与 tenant 值不会传给提取器，也不会被记录；只有 `traceparent`/`tracestate` 传给提取器。
-
-两个钩子中，`aroundClientRequest` 与 `aroundHandlerRun` 都在 `span.makeCurrent(...)` 内执行 `next()`；Span 的启动与结束发生在 `before`/`after` 钩子中，回调返回后恢复调用方的当前上下文。
-
-## 属性映射
-
-适配包只自动映射协议标识与结构字段。下表的属性名是核心使用的 YAML 键；导出的 OpenTelemetry 名称见[信号目录](信号目录.md)。缺失、空白或类型不符的字段会被省略。
-
-| 操作 | 客户端主 Span | 服务端主 Span | 除 `operation.name` 外的请求属性 |
-| --- | --- | --- | --- |
-| `SendMessage` | 是 | 是 | 从 `message` 映射 `task_id`、`context_id`、`message_id`、`role`、`parts.number`、`extensions` |
-| `SendStreamingMessage` | 是 | 是 | 同 `SendMessage` |
-| `GetTask` | 是 | 是 | 从 `id` 映射 `task_id` |
-| `ListTasks` | 是 | 是 | 从 `contextId` 映射 `context_id` |
-| `CancelTask` | 是 | 是 | 从 `id` 映射 `task_id` |
-| `CreateTaskPushNotificationConfig` | 是 | 是 | 从 `taskId` 映射 `task_id`，从 `id` 映射 `config_id` |
-| `GetTaskPushNotificationConfig` | 是 | 是 | 从 `taskId` 映射 `task_id`，从 `id` 映射 `config_id` |
-| `ListTaskPushNotificationConfigs` | 是 | 是 | 从 `taskId` 映射 `task_id` |
-| `DeleteTaskPushNotificationConfig` | 是 | 是 | 从 `taskId` 映射 `task_id`，从 `id` 映射 `config_id` |
-| `GetExtendedAgentCard` | 是 | 否；直接透传，不创建 Span | 无 |
-| `SubscribeToTask` | 是 | 是 | 从 `id` 映射 `task_id` |
-
-- `role` 由协议角色枚举映射为 `user` 或 `agent`。`parts.number` 是消息 part 数量。`extensions` 是非空字符串扩展条目的逗号拼接值。消息 part 内容、消息正文、metadata、tenant 值与原始请求/响应正文都不会映射为属性。
-- `GetExtendedAgentCard` 在核心 Trace 定义中仅支持 CLIENT。服务端会直接透传，不创建 Span，也不调用 observer。未知方法名同样直接透传，不创建 Span 或保存状态。本包不观测 `SendPushNotification` 推送通知钩子。
-
-流事件 Span 按下表映射官方 `StreamResponse` 包装结构。每个事件 Span 还带有 `operation.name=SubscribeToTask` 或 `SendStreamingMessage`，并且只添加事件实际存在的属性。
-
-| `streaming-event` | 除 `operation.name` 外的事件属性 |
-| --- | --- |
-| `Task` | `task_id`、`context_id`、`task.status.state` |
-| `TaskStatusUpdateEvent` | `task_id`、`context_id`、`task.status.state` |
-| `TaskArtifactUpdateEvent` | `task_id`、`context_id`、`artifact.name`、`parts.number`（Artifact 的 part 数量）、`artifact.append`、`artifact.last_chunk` |
-| `Message` | `task_id`、`context_id`、`message_id`、`role`、`parts.number`、`extensions` |
-| `TaskMessageUpdateEvent` | `task_id`、`context_id`，以及消息的 `message_id`、`role`、`parts.number`、`extensions`（消息自身存在标识时同样适用） |
-| `StreamError` | 只有 `task_id`；不记录错误码与错误消息 |
-
-`task.status.state` 是去掉协议枚举前缀并转为小写的任务状态名，例如 `submitted`、`working`、`completed`、`failed`、`canceled`、`input_required`、`rejected`、`auth_required`；未知或未指定的状态会被省略。只有布尔值才会记录为 `artifact.append` 与 `artifact.last_chunk`。未知或格式错误的事件包装会创建一个只带 `operation.name` 的事件 Span。流事件载荷文本与错误消息从不记录。
-
-### attributeProvider
-
-```ts
-attributeProvider?: (
-  operation: string,
-  request: unknown,
-  side: "client" | "server",
-) => Readonly<Record<string, unknown>> | undefined;
-```
-
-- 每个被记录的调用在创建主 Span 前调用一次，参数为操作名（`SendMessage` 等）、请求载荷与侧（`client`/`server`）。透传或不记录的调用不会调用它。
-- 返回值经校验后合并到请求/主 Span，并在核心目录允许时合并到其 `-event` 子 Span。冲突时以基础协议属性为准。`-end` Span 不接收 provider 属性。
-- 只有核心接受扩展属性的位置才能提供扩展属性。在 `SendMessage` 与 `SendStreamingMessage` 之外的操作上，只允许基础 A2A Span 白名单中的名称。在这两个操作上，`extension.name` 选择下表中的扩展；会校验该扩展允许的字段与必填字段，同时仍可提供基础 A2A Span 属性。各扩展的附加字段为：
-
-| `extension.name` | 允许的附加字段 | 必填字段 |
-| --- | --- | --- |
-| `task-t` | `extension.name`、`task.type`、`task.object`、`task.status` | `extension.name`、`task.type` |
-| `negotiation-t` | `extension.name`、`negotiation.id`、`negotiation.round`、`negotiation.total_rounds`、`negotiation.result`、`negotiation.performative` | `extension.name` |
-| `notification-t` | `extension.name`、`notification.topic`、`push.notification.url`、`notification.result` | `extension.name` |
-| `authorization-t` | `extension.name`、`authorization.stage`、`authorization.policy.operation.type`、`authorization.result` | `extension.name` |
-
-- 事件子 Span 复用该调用已经校验过的 provider 属性，并按事件白名单过滤。`SendStreamingMessage-event` 只接受 `extension.name` 这一个扩展字段，同时接受 `transport`、`protocol.version` 等基础事件属性；`SubscribeToTask-event` 不接受扩展字段。结束 Span 不接收任何 provider 属性。
-- 如果 provider 返回未知名称、不支持的扩展字段或缺少必填字段、被核心拒绝的错误值类型、非对象值，或者抛出异常，会记录 warning 并在受影响的 Span 上丢弃 provider 结果；该 Span 保留协议属性，A2A 调用不受影响。值为 `undefined` 的属性会被忽略，因此可选字段可以返回 `undefined`。
-- `a2a/src/mapping.ts` 中的基础白名单镜像信号目录 1.0.0 的核心 A2A Span 白名单。只返回应用已知的低基数属性，不要返回消息正文、凭据或 metadata。provider 抛出的异常会被捕获，不会改变 A2A 结果。
-
-### responseObserver
-
-```ts
-responseObserver?: (
-  operation: string,
-  request: unknown,
-  response: unknown,
-  span: ObservationSpan,
-) => void;
-```
-
-observer 在客户端与服务端都会调用，调用时传入的 Span 仍处于打开状态：
-
-- 每收到一个流事件：`operation = "<operation>-event"`，`request` 为原始请求载荷，`response` 为该事件，`span` 为事件子 Span。
-- 流结束时：先以 `operation = "<operation>-end"` 调用，`response` 为最后收到的事件，`span` 为结束 Span；再以 `operation = "<operation>"` 调用，`response` 为同一最后事件，`span` 为主 Span。如果流没有产生任何事件，`response` 为 `undefined`。成功的流与失败的流都会进行这些调用。
-- 一元调用成功时：以 `operation = "<operation>"` 调用一次，`response` 为调用结果，`span` 为主 Span。失败的一元调用不会调用 observer。
-
-observer 执行时传入的 Span 是当前 Span，因此在其中发出且未显式指定 Span 或上下文的日志与 Metric 会与该 Span 关联。它可以添加该 Span 接受的属性，但**不得**关闭或结束该 Span：Span 生命周期由插件管理，传入的句柄是自有 `ObservationSpan`。observer 抛出的任何异常都会被捕获、记录为 warning 并忽略，绝不会改变 A2A 结果、流或错误传播。`response` 参数是官方 SDK 对象或事件，因此不要记录消息正文、凭据或其他敏感载荷字段。
-
-## 与 Java 适配器的对照
-
-Java `observability-sdk-a2a-java` 模块包装官方对象，或与官方 OpenTelemetry 装饰器组合。TypeScript 适配包则使用官方 JavaScript SDK 的 `A2APlugin` 钩子点：
-
-| Java 适配器概念 | TypeScript 可选 A2A 适配包 | 说明 |
-| --- | --- | --- |
-| `ObservedClientTransport` | 注册到官方 `Client` 或 `ClientFactory` 配置上的客户端 `A2APlugin` | 插件钩子由官方 `Client` 调用；不需要也不提供 Transport 包装器。 |
-| `ObservedRequestHandler` / `ObservedServerPublisher` | 注册到 `DefaultRequestHandler` options 中的服务端 `A2APlugin` | 插件钩子在官方 `DefaultRequestHandler` 处理的请求周围运行。 |
-| `A2AClientSpanEnricher` / `A2AServerSpanEnricher`（enricher） | 可选的 `attributeProvider` 与 `responseObserver` 回调 | 只增强插件已经拥有的 Span，不额外创建 Span。 |
-| `ObservedHttpHandler` | 不提供单独的 HTTP Handler 包装器 | 官方 `DefaultRequestHandler` 插件路径统一覆盖由该处理器处理的请求；在此注册服务端插件，不要再加一层包装。 |
-
-## 限制与使用注意
-
-- 只观测官方 `Client` 与 `DefaultRequestHandler` 插件路径。自定义的请求处理器实现，或绕过官方 `Client` 直接调用 Transport 的代码，不会被自动观测。
-- 官方 plugins API 不在已发布的 1.3.0 中，正式发布前可能演进。适配包与准备脚本以文中固定的官方提交为目标；升级 `@a2a-js/sdk` 时请核对兼容性。peer 范围 `>=1.3.0 <2` 并不保证该范围内的每个已发布 SDK 都有 plugins API。
-- `a2a/src/mapping.ts` 中的静态属性白名单镜像核心信号目录 1.0.0（核心的 `src/config/a2at.yaml`）。升级核心时，请对照新目录检查并同步这些白名单；核心不接受的属性不会传给核心。
-- 不提供 Java 风格的 HTTP Handler 专用包装器（`ObservedHttpHandler`），也没有 Log4j2 对应的日志桥。本适配包只记录上文列出的协议 Span 与客户端时长 Metric；A2A-T 业务指标/日志、Workflow/Agent 信号与消息日志应在真实事件处通过核心 `observe` 门面记录。
-- 每个协议入口只选择一个 Trace 创建者。不要同时注册本插件与其他 A2A 协议埋点，也不要为同一次调用再手动创建 `observe.trace("SendMessage", ...)` 入口 Span，否则同一调用会被重复记录。适配包的 Span 由插件拥有，不要在 observer 回调中结束或关闭它们。
+导出的类型见 [A2A 适配包 README](../../a2a/README.zh-CN.md) 与 [API 参考](API参考.md)。

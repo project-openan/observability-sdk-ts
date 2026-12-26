@@ -154,7 +154,7 @@ executor.execute(() =&gt; {
 <a id="a2a-adapter"></a>
 ## A2A 适配包
 
-仓库内可选包 `openan-observability-sdk-a2a`（`a2a/` 目录）通过实现官方 A2A JavaScript SDK 的 `A2APlugin` 钩子进行观测。它不属于核心包，尚未单独发布到 npm，也不会改变核心 `openan-observability-sdk` 的依赖面。它需要包含 `@a2a-js/sdk/plugins` 入口的 `@a2a-js/sdk` 构建：已发布的 1.3.0 尚无 `A2APlugin`，请使用官方后续发布版本，或用 `a2a/scripts/prepare-a2a-sdk.mjs` 在本地准备固定的官方提交。将插件注册到官方 `Client`/`ClientFactory` 配置与 `DefaultRequestHandler` 的 options；`createA2APlugin(observe, options)` 支持可选的 `attributeProvider` 与 `responseObserver` 回调。
+仓库内可选包 `openan-observability-sdk-a2a`（`a2a/` 目录）包装已发布的 `@a2a-js/sdk` 1.3.x `Transport` 与 `A2ARequestHandler` 接口。它独立于核心包，不改变核心 `openan-observability-sdk` 的依赖面。对已有 Transport 导出 `OpenanA2ATransport` 与 `observeA2ATransport`，对 `ClientFactory` 导出 `observeA2ATransportFactory`，对服务端请求处理器导出 `OpenanA2ARequestHandler` 与 `observeA2ARequestHandler`。包装工厂接受可选的 `A2AObservabilityOptions` 对象，其中包含 `attributeProvider` 与 `responseObserver` 回调。不需要 plugins 入口或未发布的 SDK 构建。
 
 依赖现状、构建与测试命令、客户端与服务端注册、记录的 Span 与 Metric、W3C 传播、属性映射与限制见 [A2A 集成指南](A2A集成指南.md)。
 

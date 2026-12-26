@@ -21,9 +21,9 @@
  * Installs the built packages into a clean temporary consumer project and
  * exercises the public TypeScript and ESM entry points.
  *
- * This verifies the internal tarball distribution path used before the
- * official @a2a-js/sdk release that ships the plugins entry point. It does
- * not publish anything to a registry.
+ * This verifies that the built core and adapter tarballs can be installed
+ * together with the published @a2a-js/sdk 1.3.0 package. It does not publish
+ * anything to a registry.
  */
 
 import { spawnSync } from "node:child_process";
@@ -64,13 +64,6 @@ function findTarball(directory, pattern) {
 function preparePackages() {
   npm(["run", "build"], REPO_ROOT);
   npm(["run", "build"], PACKAGE_DIR);
-  const officialTarball = findTarball(CACHE_DIR, /^a2a-js-sdk-.*\.tgz$/);
-  if (officialTarball === undefined) {
-    throw new Error(
-      `No official @a2a-js/sdk tarball found in ${CACHE_DIR}. ` +
-        "Run `npm run prepare:a2a-sdk` first (it fetches and builds the pinned official commit).",
-    );
-  }
   rmSync(PACK_DIR, { recursive: true, force: true });
   mkdirSync(PACK_DIR, { recursive: true });
   npm(["pack", "--pack-destination", PACK_DIR, "--ignore-scripts"], REPO_ROOT);
@@ -80,13 +73,13 @@ function preparePackages() {
   if (coreTarball === undefined || adapterTarball === undefined) {
     throw new Error(`Expected core and adapter tarballs in ${PACK_DIR}`);
   }
-  return { officialTarball, coreTarball, adapterTarball };
+  return { coreTarball, adapterTarball };
 }
 
 const RUNTIME_SMOKE = [
   "import assert from 'node:assert/strict';",
   "import { ObservabilitySdk } from 'openan-observability-sdk';",
-  "import { createA2APlugin } from 'openan-observability-sdk-a2a';",
+  "import { observeA2ATransport } from 'openan-observability-sdk-a2a';",
   "import { Client } from '@a2a-js/sdk/client';",
   "import { Role, TaskState } from '@a2a-js/sdk';",
   "const sdk = ObservabilitySdk.start({",
@@ -95,8 +88,6 @@ const RUNTIME_SMOKE = [
   "  protocol: 'http/protobuf',",
   "  exportTimeoutMillis: 100,",
   "});",
-  "const plugin = createA2APlugin(sdk.observe());",
-  "assert.equal(plugin.name, 'openan-observability');",
   "const calls = [];",
   "const transport = {",
   "  protocolName: 'JSONRPC',",
@@ -123,7 +114,8 @@ const RUNTIME_SMOKE = [
   "  defaultOutputModes: ['text/plain'],",
   "  skills: [],",
   "};",
-  "const client = new Client(transport, card, { plugins: [plugin] });",
+  "const observed = observeA2ATransport(transport, sdk.observe());",
+  "const client = new Client(observed, card);",
   "const message = {",
   "  messageId: 'm1',",
   "  contextId: 'c1',",
@@ -138,19 +130,32 @@ const RUNTIME_SMOKE = [
   "assert.equal(calls.length, 1);",
   "assert.match(calls[0].options.serviceParameters.traceparent, /^00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]$/);",
   "// The smoke test intentionally uses an unreachable endpoint; the exporter",
-  "// failure is expected and must not hide the plugin behavior under test.",
+  "// failure is expected and must not hide the adapter behavior under test.",
   "await sdk.close().catch(() => undefined);",
   "console.log('consumer runtime smoke passed');",
 ].join("\n");
 
 const TYPE_SMOKE = [
   "import { ObservabilitySdk } from 'openan-observability-sdk';",
-  "import { createA2APlugin, type A2AObservabilityOptions } from 'openan-observability-sdk-a2a';",
+  "import {",
+  "  OpenanA2ATransport,",
+  "  observeA2ARequestHandler,",
+  "  observeA2ATransport,",
+  "  observeA2ATransportFactory,",
+  "  type A2AObservabilityOptions,",
+  "} from 'openan-observability-sdk-a2a';",
+  "import type { Transport, TransportFactory } from '@a2a-js/sdk/client';",
+  "import type { A2ARequestHandler } from '@a2a-js/sdk/server';",
   "const options: A2AObservabilityOptions = {};",
   "const sdk = ObservabilitySdk.start({ serviceName: 'consumer-typecheck' });",
-  "const plugin = createA2APlugin(sdk.observe(), options);",
-  "const name: string = plugin.name;",
-  "void name;",
+  "declare const transport: Transport;",
+  "declare const factory: TransportFactory;",
+  "declare const handler: A2ARequestHandler;",
+  "const observedTransport: Transport = observeA2ATransport(transport, sdk.observe(), options);",
+  "const observedFactory: TransportFactory = observeA2ATransportFactory(factory, sdk.observe(), options);",
+  "const observedHandler: A2ARequestHandler = observeA2ARequestHandler(handler, sdk.observe(), options);",
+  "const concrete = new OpenanA2ATransport(transport, sdk.observe());",
+  "void [observedTransport, observedFactory, observedHandler, concrete];",
   "void sdk.close();",
 ].join("\n");
 
@@ -184,14 +189,17 @@ function assertSinglePackageCopy(consumerDir, packageName) {
 }
 
 function main() {
-  const { officialTarball, coreTarball, adapterTarball } = preparePackages();
+  const { coreTarball, adapterTarball } = preparePackages();
   const consumerDir = mkdtempSync(join(tmpdir(), "openan-a2a-consumer-"));
   try {
     writeFileSync(
       join(consumerDir, "package.json"),
       JSON.stringify({ name: "openan-a2a-consumer-smoke", private: true, type: "module" }, null, 2) + "\n",
     );
-    npm(["install", "--no-package-lock", "--no-audit", "--no-fund", officialTarball, coreTarball, adapterTarball], consumerDir);
+    npm(
+      ["install", "--no-package-lock", "--no-audit", "--no-fund", "@a2a-js/sdk@1.3.0", coreTarball, adapterTarball],
+      consumerDir,
+    );
     npm(["ls", "@a2a-js/sdk", "openan-observability-sdk", "openan-observability-sdk-a2a"], consumerDir);
     for (const packageName of ["@a2a-js/sdk", "openan-observability-sdk", "openan-observability-sdk-a2a"]) {
       assertSinglePackageCopy(consumerDir, packageName);
@@ -209,7 +217,7 @@ function main() {
     } else {
       console.warn("TypeScript compiler not found in the repository root; skipping consumer type check.");
     }
-    console.log("Consumer tarball smoke test passed.");
+    console.log("Consumer tarball smoke test passed with published @a2a-js/sdk 1.3.0.");
   } finally {
     rmSync(consumerDir, { recursive: true, force: true });
   }

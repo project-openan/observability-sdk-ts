@@ -34,9 +34,26 @@ import {
   requestAttributes,
   supportsSide,
 } from "../dist/mapping.js";
-import { OpenanA2APlugin } from "../dist/index.js";
+import {
+  OpenanA2ARequestHandler,
+  OpenanA2ATransport,
+  observeA2ARequestHandler,
+  observeA2ATransport,
+  observeA2ATransportFactory,
+} from "../dist/index.js";
 import { captureWarnings, createHarness } from "./helpers.mjs";
-import { agentCard, artifactEvent, message, messageEvent, pushConfig, sendRequest, statusEvent, taskSnapshotEvent } from "./fixtures.mjs";
+import {
+  agentCard,
+  artifactEvent,
+  fakeTransport,
+  message,
+  messageEvent,
+  pushConfig,
+  sendRequest,
+  statusEvent,
+  task,
+  taskSnapshotEvent,
+} from "./fixtures.mjs";
 
 const ALL_METHODS = [
   "SendMessage",
@@ -314,66 +331,103 @@ test("server trace headers are normalised case-insensitively and other headers a
   assert.deepEqual(normalizeTraceHeaders("not headers"), {});
 });
 
-test("unknown methods and client-only server methods pass through without spans or state", async (t) => {
+test("wrappers expose protocol metadata and delegate factory and extended-card calls", async (t) => {
   const h = createHarness();
   t.after(() => h.close());
-  const plugin = new OpenanA2APlugin(h.observe);
   const card = agentCard();
-  const options = { serviceParameters: { "x-custom": "kept" } };
+  let captured;
+  const transport = {
+    protocolName: "CustomTransport",
+    protocolVersion: "1.0",
+    async getExtendedAgentCard(params, options) {
+      captured = { params, options };
+      return card;
+    },
+  };
+  const observedTransport = new OpenanA2ATransport(transport, h.observe);
+  assert.ok(observedTransport instanceof OpenanA2ATransport);
+  assert.equal(observedTransport.protocolName, "CustomTransport");
+  assert.equal(observedTransport.protocolVersion, "1.0");
+  const options = { serviceParameters: { "x-custom": "kept" }, context: { keep: true } };
   const serviceParameters = options.serviceParameters;
-  const clientRequest = { method: "FutureMethod", payload: { id: "t1" }, agentCard: card, options };
-  assert.equal(plugin.beforeClientRequest(clientRequest), undefined);
-  assert.equal(options.serviceParameters, serviceParameters);
+  const params = { tenant: "" };
+  assert.equal(await observedTransport.getExtendedAgentCard(params, options), card);
+  assert.equal(captured.params, params);
+  assert.notEqual(captured.options, options);
+  assert.notEqual(captured.options.serviceParameters, serviceParameters);
+  assert.equal(captured.options.context, options.context);
+  assert.equal(captured.options.serviceParameters["x-custom"], "kept");
+  assert.match(captured.options.serviceParameters.traceparent, /^00-[0-9a-f]{32}-[0-9a-f]{16}-01$/);
   assert.deepEqual(options.serviceParameters, { "x-custom": "kept" });
-  assert.equal(plugin.aroundClientRequest(clientRequest, () => "passed-through"), "passed-through");
-  assert.equal(
-    plugin.afterClientRequest({ method: "FutureMethod", options, isStreamEvent: false, isFinal: true }),
-    undefined,
-  );
+  const [span] = h.spans();
+  assert.equal(span.name, "GetExtendedAgentCard");
 
-  const serverRequest = {
-    method: "FutureMethod",
-    payload: { id: "t1" },
-    context: new ServerCallContext(),
-    agentCard: card,
+  let created;
+  const factory = {
+    protocolName: "CustomFactory",
+    async create(url, agentCard) {
+      created = { url, agentCard };
+      return transport;
+    },
   };
-  assert.equal(plugin.beforeHandlerRun(serverRequest), undefined);
-  assert.equal(plugin.aroundHandlerRun(serverRequest, () => "passed-through"), "passed-through");
-  assert.equal(
-    plugin.afterHandlerRun({ method: "FutureMethod", context: serverRequest.context, isStreamEvent: true, payload: {} }),
-    undefined,
-  );
+  const observedFactory = observeA2ATransportFactory(factory, h.observe);
+  assert.equal(observedFactory.protocolName, "CustomFactory");
+  const createdTransport = await observedFactory.create("https://agent.example/a2a", card);
+  assert.ok(createdTransport instanceof OpenanA2ATransport);
+  assert.equal(createdTransport.protocolName, "CustomTransport");
+  assert.deepEqual(created, { url: "https://agent.example/a2a", agentCard: card });
 
-  const extendedCard = {
-    method: "GetExtendedAgentCard",
-    payload: { tenant: "" },
-    context: new ServerCallContext(),
-    agentCard: card,
+  const serverCalls = [];
+  const baseHandler = {
+    async getAgentCard() {
+      serverCalls.push("getAgentCard");
+      return card;
+    },
+    async getAuthenticatedExtendedAgentCard(requestParams, context) {
+      serverCalls.push(["getAuthenticatedExtendedAgentCard", requestParams, context]);
+      return card;
+    },
   };
-  plugin.beforeHandlerRun(extendedCard);
-  assert.equal(plugin.aroundHandlerRun(extendedCard, () => "passed-through"), "passed-through");
-  plugin.afterHandlerRun({ method: "GetExtendedAgentCard", context: extendedCard.context, isStreamEvent: false, isFinal: true });
-  assert.equal(h.spans().length, 0);
+  const observedHandler = new OpenanA2ARequestHandler(baseHandler, h.observe);
+  const serverContext = new ServerCallContext();
+  assert.equal(await observedHandler.getAgentCard(), card);
+  assert.equal(await observedHandler.getAuthenticatedExtendedAgentCard({ tenant: "" }, serverContext), card);
+  assert.deepEqual(serverCalls, [
+    "getAgentCard",
+    ["getAuthenticatedExtendedAgentCard", { tenant: "" }, serverContext],
+  ]);
+  assert.equal(h.spans().length, 1);
 });
 
-test("a disabled SDK leaves client requests untouched and produces no records", async (t) => {
+test("a disabled SDK leaves wrapped requests untouched and produces no records", async (t) => {
   const h = createHarness({ enabled: false });
   t.after(() => h.close());
   const warnings = captureWarnings();
   t.after(() => warnings.restore());
-  const plugin = new OpenanA2APlugin(h.observe);
+  const transport = fakeTransport();
+  const observedTransport = observeA2ATransport(transport, h.observe);
   const options = { serviceParameters: { "x-custom": "kept" } };
-  const request = { method: "GetTask", payload: { id: "t1", tenant: "" }, agentCard: agentCard(), options };
-  plugin.beforeClientRequest(request);
-  assert.deepEqual(request.options.serviceParameters, { "x-custom": "kept" });
-  assert.equal(plugin.aroundClientRequest(request, () => "result"), "result");
-  plugin.afterClientRequest({ method: "GetTask", options, payload: { id: "t1" }, isStreamEvent: false, isFinal: true });
+  const result = await observedTransport.getTask({ id: "t1", tenant: "" }, options);
+  assert.equal(result.id, "t1");
+  assert.equal(transport.calls[0].options, options);
+  assert.equal(transport.calls[0].options.serviceParameters, options.serviceParameters);
+  assert.deepEqual(options.serviceParameters, { "x-custom": "kept" });
   assert.equal(h.spans().length, 0);
   assert.equal((await h.metrics()).length, 0);
   assert.deepEqual(warnings.messages, []);
 
-  const serverRequest = { method: "GetTask", payload: { id: "t1", tenant: "" }, context: new ServerCallContext(), agentCard: agentCard() };
-  plugin.beforeHandlerRun(serverRequest);
-  plugin.afterHandlerRun({ method: "GetTask", context: serverRequest.context, payload: { id: "t1" }, isStreamEvent: false, isFinal: true });
+  let called = false;
+  const observedHandler = observeA2ARequestHandler(
+    {
+      async getTask() {
+        called = true;
+        return task();
+      },
+    },
+    h.observe,
+  );
+  assert.equal((await observedHandler.getTask({ id: "t1", tenant: "" }, new ServerCallContext())).id, "t1");
+  assert.equal(called, true);
   assert.equal(h.spans().length, 0);
+  assert.equal((await h.metrics()).length, 0);
 });

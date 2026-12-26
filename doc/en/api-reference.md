@@ -154,7 +154,7 @@ executor.execute(() =&gt; {
 <a id="a2a-adapter"></a>
 ## A2A adapter
 
-The optional in-repo `openan-observability-sdk-a2a` package (in `a2a/`) observes the official A2A JavaScript SDK through its `A2APlugin` hooks. It is not part of the core package, is not separately published on npm, and does not change the core `openan-observability-sdk` dependency surface. It requires an `@a2a-js/sdk` build with the `@a2a-js/sdk/plugins` entry point: published 1.3.0 does not contain `A2APlugin`, so use a later official release or prepare the pinned official commit locally with `a2a/scripts/prepare-a2a-sdk.mjs`. Register the plugin on the official `Client`/`ClientFactory` config and in `DefaultRequestHandler` options; `createA2APlugin(observe, options)` accepts optional `attributeProvider` and `responseObserver` callbacks.
+The optional in-repo `openan-observability-sdk-a2a` package (in `a2a/`) wraps the published `@a2a-js/sdk` 1.3.x `Transport` and `A2ARequestHandler` interfaces. It is separate from the core package and does not change the core `openan-observability-sdk` dependency surface. Export `OpenanA2ATransport` and `observeA2ATransport` for an existing transport, `observeA2ATransportFactory` for `ClientFactory`, and `OpenanA2ARequestHandler` / `observeA2ARequestHandler` for a server request handler. The wrapper factories accept an optional `A2AObservabilityOptions` object with `attributeProvider` and `responseObserver` callbacks. No plugin entry point or unreleased SDK build is required.
 
 See the [A2A adapter integration guide](a2a-integration.md) for dependency status, build and test commands, client and server registration, recorded spans and metrics, W3C propagation, attribute mapping, and limitations.
 

@@ -1,7 +1,7 @@
 {
   "name": "openan-observability-sdk-a2a",
   "version": "1.0.0",
-  "description": "OpenAN observability plugin for the official A2A JavaScript SDK",
+  "description": "OpenAN observability adapter for the official A2A JavaScript SDK",
   "type": "module",
   "main": "./dist/index.js",
   "types": "./dist/index.d.ts",
@@ -22,10 +22,9 @@
     "node": ">=22.15.0"
   },
   "scripts": {
-    "build": "node scripts/prepare-a2a-sdk.mjs && tsc -p tsconfig.json",
+    "build": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\" && tsc -p tsconfig.json",
     "prepack": "npm run build",
-    "prepare:a2a-sdk": "node scripts/prepare-a2a-sdk.mjs",
-    "typecheck": "node scripts/prepare-a2a-sdk.mjs && tsc --noEmit -p tsconfig.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json",
     "test": "npm run build && node --test test/*.test.mjs",
     "test:consumer": "node scripts/consumer-smoke.mjs"
   },

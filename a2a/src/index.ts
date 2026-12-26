@@ -17,5 +17,11 @@
  *    under the License.
  */
 
-export { OpenanA2APlugin, createA2APlugin } from "./plugin.js";
-export type { A2AObservabilityOptions } from "./plugin.js";
+export {
+  OpenanA2ARequestHandler,
+  OpenanA2ATransport,
+  observeA2ARequestHandler,
+  observeA2ATransport,
+  observeA2ATransportFactory,
+} from "./adapter.js";
+export type { A2AObservabilityOptions } from "./adapter.js";

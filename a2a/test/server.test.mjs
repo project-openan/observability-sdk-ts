@@ -28,7 +28,7 @@ import {
   ServerCallContext,
 } from "@a2a-js/sdk/server";
 import { TaskState } from "@a2a-js/sdk";
-import { createA2APlugin } from "../dist/index.js";
+import { observeA2ARequestHandler, observeA2ATransport } from "../dist/index.js";
 import { A2A, A2AT, captureWarnings, createHarness, spanNamed } from "./helpers.mjs";
 import { agentCard, fakeTransport, part, task } from "./fixtures.mjs";
 
@@ -96,7 +96,7 @@ class StreamingExecutor {
   }
 }
 
-function createHandlerWithPlugins(h, executor, options) {
+function createObservedHandler(h, executor, options, extendedAgentCard) {
   const store = new InMemoryTaskStore();
   const handler = new DefaultRequestHandler(
     agentCard({ capabilities: { extensions: [], streaming: true, pushNotifications: false, extendedAgentCard: true } }),
@@ -105,11 +105,9 @@ function createHandlerWithPlugins(h, executor, options) {
     undefined,
     undefined,
     undefined,
-    undefined,
-    undefined,
-    { plugins: [createA2APlugin(h.observe, options)] },
+    extendedAgentCard,
   );
-  return { handler, store };
+  return { handler: observeA2ARequestHandler(handler, h.observe, options), store };
 }
 
 function sendRequest() {
@@ -136,7 +134,7 @@ test("server unary call extracts the W3C parent, runs the handler under SERVER, 
   const warnings = captureWarnings();
   t.after(() => warnings.restore());
   const executor = new StreamingExecutor();
-  const { handler, store } = createHandlerWithPlugins(h, executor);
+  const { handler, store } = createObservedHandler(h, executor);
   const plain = serverContext();
   await store.save(task({ id: "t1" }), plain);
   let loadSpanId;
@@ -175,7 +173,7 @@ test("server call without trace headers is a root span and does not inherit an u
   const h = createHarness();
   t.after(() => h.close());
   const executor = new StreamingExecutor();
-  const { handler, store } = createHandlerWithPlugins(h, executor);
+  const { handler, store } = createObservedHandler(h, executor);
   await store.save(task({ id: "t1" }), serverContext());
   const tracer = h.tracerProvider.getTracer("worker");
   let workerId;
@@ -204,7 +202,7 @@ test("server SendStreamingMessage records task, status and artifact event childr
   const warnings = captureWarnings();
   t.after(() => warnings.restore());
   const executor = new StreamingExecutor();
-  const { handler } = createHandlerWithPlugins(h, executor);
+  const { handler } = createObservedHandler(h, executor);
   const ctx = serverContext({ traceparent: TRACEPARENT });
 
   const events = [];
@@ -258,7 +256,7 @@ test("server streaming error marks the main and end spans ERROR with error.type"
   const h = createHarness();
   t.after(() => h.close());
   const executor = new StreamingExecutor();
-  const { handler, store } = createHandlerWithPlugins(h, executor);
+  const { handler, store } = createObservedHandler(h, executor);
   await store.save(task({ id: "done", status: { state: TaskState.TASK_STATE_COMPLETED, message: undefined, timestamp: undefined } }), serverContext());
   const ctx = serverContext({ traceparent: TRACEPARENT });
   const stream = handler.resubscribe({ id: "done", tenant: "" }, ctx);
@@ -289,7 +287,7 @@ test("stopping a server stream early still closes the event, end and main spans"
   const h = createHarness();
   t.after(() => h.close());
   const executor = new StreamingExecutor();
-  const { handler } = createHandlerWithPlugins(h, executor);
+  const { handler } = createObservedHandler(h, executor);
   const ctx = serverContext();
 
   const stream = handler.sendMessageStream(sendRequest(), ctx);
@@ -317,7 +315,7 @@ test("server responseObserver receives events, end and main spans; its exception
   t.after(() => warnings.restore());
   const executor = new StreamingExecutor();
   const observed = [];
-  const { handler } = createHandlerWithPlugins(h, executor, {
+  const { handler } = createObservedHandler(h, executor, {
     responseObserver: (operation, request, response, span) => {
       observed.push({ operation, span });
       span.attributes({ response: "observed" });
@@ -358,18 +356,7 @@ test("server GetExtendedAgentCard passes through without a span because the core
   t.after(() => h.close());
   const warnings = captureWarnings();
   t.after(() => warnings.restore());
-  const store = new InMemoryTaskStore();
-  const handler = new DefaultRequestHandler(
-    agentCard({ capabilities: { extensions: [], streaming: true, pushNotifications: false, extendedAgentCard: true } }),
-    store,
-    new StreamingExecutor(),
-    undefined,
-    undefined,
-    undefined,
-    agentCard(),
-    undefined,
-    { plugins: [createA2APlugin(h.observe)] },
-  );
+  const { handler } = createObservedHandler(h, new StreamingExecutor(), undefined, agentCard());
 
   const card = await handler.getAuthenticatedExtendedAgentCard({ tenant: "" }, serverContext({ traceparent: TRACEPARENT }));
 
@@ -384,11 +371,10 @@ test("W3C traceparent injected by the Client links the server SERVER span under 
   const h = createHarness();
   t.after(() => h.close());
   const executor = new StreamingExecutor();
-  const { handler, store } = createHandlerWithPlugins(h, executor);
+  const { handler, store } = createObservedHandler(h, executor);
   await store.save(task({ id: "t1" }), serverContext());
   const transport = fakeTransport();
-  const plugin = createA2APlugin(h.observe);
-  const client = new Client(transport, agentCard(), { plugins: [plugin] });
+  const client = new Client(observeA2ATransport(transport, h.observe), agentCard());
 
   await client.getTask({ id: "t1", tenant: "" });
   const headers = transport.calls[0].options.serviceParameters;

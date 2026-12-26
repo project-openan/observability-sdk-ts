@@ -22,7 +22,7 @@ import assert from "node:assert/strict";
 import { context, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
 import { Client } from "@a2a-js/sdk/client";
 import { TaskState } from "@a2a-js/sdk";
-import { createA2APlugin } from "../dist/index.js";
+import { observeA2ATransport } from "../dist/index.js";
 import { A2A, A2AT, captureWarnings, createHarness, spanNamed } from "./helpers.mjs";
 import {
   agentCard,
@@ -39,7 +39,7 @@ const OPERATION = A2A + "operation.name";
 const TRACEPARENT = /^00-[0-9a-f]{32}-[0-9a-f]{16}-0[01]$/;
 
 function makeClient(h, transport, options) {
-  return new Client(transport, agentCard(), { plugins: [createA2APlugin(h.observe, options)] });
+  return new Client(observeA2ATransport(transport, h.observe, options), agentCard());
 }
 
 test("streaming Client call records event and end children under the main CLIENT span", async (t) => {
@@ -278,12 +278,22 @@ test("stopping a Client stream early still ends the event, end and main spans", 
     statusEvent(TaskState.TASK_STATE_COMPLETED),
     statusEvent(TaskState.TASK_STATE_FAILED),
   ];
+  const original = transport.sendMessageStream.bind(transport);
+  let closed = false;
+  transport.sendMessageStream = async function* (params, options) {
+    try {
+      yield* original(params, options);
+    } finally {
+      closed = true;
+    }
+  };
   const client = makeClient(h, transport);
   const iterator = client.sendMessageStream(sendRequest())[Symbol.asyncIterator]();
 
   const first = await iterator.next();
   assert.equal(first.done, false);
   await iterator.return(undefined);
+  assert.equal(closed, true);
 
   const spans = h.spans();
   assert.equal(spans.length, 3);
@@ -297,6 +307,39 @@ test("stopping a Client stream early still ends the event, end and main spans", 
   assert.equal(metrics.length, 2);
   assert.equal(metrics.find((metric) => metric.descriptor.name === "gen_ai.client.operation.duration").dataPoints[0].value.count, 1);
   assert.equal(trace.getSpan(context.active()), undefined);
+});
+
+test("stream creation failure records main and end spans without event spans", async (t) => {
+  const h = createHarness();
+  t.after(() => h.close());
+  const transport = fakeTransport();
+  transport.sendMessageStream = () => {
+    throw new RangeError("cannot open stream");
+  };
+  const observed = observeA2ATransport(transport, h.observe);
+  const iterator = observed.sendMessageStream(sendRequest())[Symbol.asyncIterator]();
+
+  await assert.rejects(iterator.next(), RangeError);
+
+  const spans = h.spans();
+  assert.equal(spans.length, 2);
+  const [main] = spanNamed(spans, "SendStreamingMessage");
+  const [end] = spanNamed(spans, "SendStreamingMessage-end");
+  assert.equal(spanNamed(spans, "SendStreamingMessage-event").length, 0);
+  for (const span of [main, end]) {
+    assert.equal(span.kind, SpanKind.CLIENT);
+    assert.equal(span.status.code, SpanStatusCode.ERROR);
+    assert.equal(span.attributes["error.type"], "RangeError");
+    assert.ok(span.events.some((event) => event.name === "exception"));
+  }
+  assert.equal(end.parentSpanContext?.spanId, main.spanContext().spanId);
+  assert.equal(trace.getSpan(context.active()), undefined);
+
+  const metrics = await h.metrics();
+  assert.equal(metrics.length, 2);
+  for (const metric of metrics) {
+    assert.equal(metric.dataPoints[0].attributes["error.type"], "RangeError");
+  }
 });
 
 test("responseObserver exceptions are swallowed and never alter unary or stream results", async (t) => {
