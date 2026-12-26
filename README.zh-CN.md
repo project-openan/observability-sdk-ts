@@ -281,7 +281,7 @@ npm run test:identity</code></pre>
 
 示例按包名导入，因此必须先运行 `npm run build` 生成 `dist` 声明文件，再运行 `npm run typecheck:examples`。
 
-`npm test` 会构建包并运行 `test/*.test.mjs` 中的 71 个 `node:test` 用例，不依赖外部 Collector；HTTP/protobuf 测试会启动本地回环 HTTP 服务。`npm run test:identity` 是独立的实例标识冒烟脚本。测试覆盖 YAML 一致性、信号校验、流式父子语义、扩展规则、载荷/脱敏行为、通用日志与异常、指标、配置/环境变量（含 PEM/DER CA 与客户端 TLS 校验）、HTTP Exporter 路径与 Header、运行时生命周期与启停开关、Exporter 替换与失败路径、实例标识、Instrumentation Scope 与 Provider getter、Java 风格诊断、传播包装器、`TaskTraceContext` 与 `A2AStreamCancellation`。
+`npm test` 会构建包并运行 `test/*.test.mjs` 中的 72 个 `node:test` 用例，不依赖外部 Collector；HTTP/protobuf 测试会启动本地回环 HTTP 服务。`npm run test:identity` 是独立的实例标识冒烟脚本。测试覆盖 YAML 一致性、信号校验、流式父子语义、扩展规则、载荷/脱敏行为、通用日志与异常、指标、配置/环境变量（含 PEM/DER CA 与客户端 TLS 校验）、HTTP Exporter 路径与 Header、运行时生命周期与启停开关、Exporter 替换与失败路径、实例标识、Instrumentation Scope 与 Provider getter、Java 风格诊断、传播包装器、`TaskTraceContext`（含真实 Node 子进程恢复）与 `A2AStreamCancellation`。
 
 ## 许可证
 
