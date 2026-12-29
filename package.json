@@ -28,6 +28,9 @@
     "test:identity": "npm run build && node scripts/test-instance-identity.mjs",
     "test": "npm run build && node --test test/*.test.mjs",
     "typecheck:examples": "tsc --noEmit -p tsconfig.examples.json",
+    "test:collector": "npm run build && node scripts/collector-smoke.mjs",
+    "test:security": "npm run build && node scripts/security-smoke.mjs",
+    "test:integration": "npm run test:collector && npm run test:security",
     "check:docs": "node scripts/check-doc-links.mjs",
     "check:signals": "node scripts/check-signal-drift.mjs"
   },

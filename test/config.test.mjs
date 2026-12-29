@@ -38,6 +38,8 @@ test("SdkConfig defaults and diagnostic summary match Java settings", () => {
   assert.equal(resolved.histogramAggregation, "explicit_bucket_histogram");
   assert.equal(resolved.captureA2aPayloads, true);
   assert.equal(resolved.redactSensitiveData, false);
+  assert.equal(resolved.sampler, "parentbased_always_on");
+  assert.equal(resolved.samplerArg, 1);
   assert.deepEqual(resolved.spanBatch, {
     maxQueueSize: 2048,
     maxExportBatchSize: 512,
@@ -67,6 +69,8 @@ test("SdkConfig defaults and diagnostic summary match Java settings", () => {
     metricIntervalSource: "default",
     exportTimeoutSource: "default",
     headersSource: "default",
+    sampler: "parentbased_always_on",
+    samplerSource: "default",
   });
   assert.equal(Object.isFrozen(summary), true);
   for (const value of Object.values(summary)) assert.equal(typeof value, "string");
@@ -362,4 +366,87 @@ test("trusted CA accepts PEM bundles and DER X.509 input and rejects invalid cer
   } finally {
     rmSync(directory, { recursive: true, force: true });
   }
+});
+
+test("trace sampler environment values and ratio arguments follow OpenTelemetry conventions", () => {
+  const config = new SdkConfig({});
+  const env = {
+    OTEL_TRACES_SAMPLER: "PARENTBASED_TRACEIDRATIO",
+    OTEL_TRACES_SAMPLER_ARG: "0.25",
+  };
+  const resolved = config.resolve(env);
+  assert.equal(resolved.sampler, "parentbased_traceidratio");
+  assert.equal(resolved.samplerArg, 0.25);
+  const summary = config.diagnosticSummary(env);
+  assert.equal(summary.sampler, "parentbased_traceidratio");
+  assert.equal(summary.samplerArg, "0.25");
+  assert.equal(summary.samplerSource, "environment");
+  assert.equal(summary.samplerArgSource, "environment");
+
+  const zero = config.resolve({ OTEL_TRACES_SAMPLER: "traceidratio", OTEL_TRACES_SAMPLER_ARG: "0" });
+  assert.equal(zero.samplerArg, 0);
+  assert.equal(zero.diagnostics.samplerArg, "0");
+  const one = config.resolve({ OTEL_TRACES_SAMPLER: "traceidratio", OTEL_TRACES_SAMPLER_ARG: "1e0" });
+  assert.equal(one.samplerArg, 1);
+
+  const alwaysOn = config.resolve({ OTEL_TRACES_SAMPLER: "ALWAYS_ON", OTEL_TRACES_SAMPLER_ARG: "0.25" });
+  assert.equal(alwaysOn.sampler, "always_on");
+  assert.equal(alwaysOn.samplerArg, 1);
+  assert.equal(alwaysOn.diagnostics.samplerArg, undefined);
+  assert.equal(alwaysOn.diagnostics.samplerArgSource, undefined);
+
+  const defaults = config.resolve({ OTEL_TRACES_SAMPLER_ARG: "0.25" });
+  assert.equal(defaults.sampler, "parentbased_always_on");
+  assert.equal(defaults.samplerArg, 1);
+  assert.equal(defaults.diagnostics.samplerSource, "default");
+  assert.equal(defaults.diagnostics.samplerArg, undefined);
+});
+
+test("explicit trace sampler options override environment values and record builder sources", () => {
+  const config = new SdkConfig({ sampler: "traceidratio", samplerArg: 0.5 });
+  const env = { OTEL_TRACES_SAMPLER: "always_off", OTEL_TRACES_SAMPLER_ARG: "0.1" };
+  const resolved = config.resolve(env);
+  assert.equal(resolved.sampler, "traceidratio");
+  assert.equal(resolved.samplerArg, 0.5);
+  const summary = config.diagnosticSummary(env);
+  assert.equal(summary.samplerSource, "builder");
+  assert.equal(summary.samplerArgSource, "builder");
+  assert.equal(summary.samplerArg, "0.5");
+
+  const mixed = new SdkConfig({ sampler: "parentbased_traceidratio" }).resolve({
+    OTEL_TRACES_SAMPLER: "always_off",
+    OTEL_TRACES_SAMPLER_ARG: "0.2",
+  });
+  assert.equal(mixed.sampler, "parentbased_traceidratio");
+  assert.equal(mixed.samplerArg, 0.2);
+  assert.equal(mixed.diagnostics.samplerSource, "builder");
+  assert.equal(mixed.diagnostics.samplerArgSource, "environment");
+});
+
+test("invalid trace sampler values fall back to default and invalid arguments to 1.0", () => {
+  const config = new SdkConfig({});
+  const invalidSampler = config.resolve({ OTEL_TRACES_SAMPLER: "not_a_sampler" });
+  assert.equal(invalidSampler.sampler, "parentbased_always_on");
+  assert.equal(invalidSampler.samplerArg, 1);
+  assert.equal(invalidSampler.diagnostics.samplerSource, "default");
+  const explicitInvalid = new SdkConfig({ sampler: "bogus" }).resolve({});
+  assert.equal(explicitInvalid.sampler, "parentbased_always_on");
+  assert.equal(explicitInvalid.diagnostics.samplerSource, "default");
+
+  for (const arg of ["-0.1", "1.1", "not-a-number", "Infinity", "NaN", "0x1", " 0.5 "]) {
+    const resolved = config.resolve({ OTEL_TRACES_SAMPLER: "traceidratio", OTEL_TRACES_SAMPLER_ARG: arg });
+    assert.equal(resolved.sampler, "traceidratio", arg);
+    assert.equal(resolved.samplerArg, 1, arg);
+    assert.equal(resolved.diagnostics.samplerSource, "environment", arg);
+    assert.equal(resolved.diagnostics.samplerArg, "1", arg);
+    assert.equal(resolved.diagnostics.samplerArgSource, "default", arg);
+  }
+  for (const arg of [-0.1, 1.1, Number.NaN, Number.POSITIVE_INFINITY, "0.5"]) {
+    const resolved = new SdkConfig({ sampler: "parentbased_traceidratio", samplerArg: arg }).resolve({});
+    assert.equal(resolved.samplerArg, 1, String(arg));
+    assert.equal(resolved.diagnostics.samplerArgSource, "default", String(arg));
+  }
+  const blankArg = config.resolve({ OTEL_TRACES_SAMPLER: "traceidratio", OTEL_TRACES_SAMPLER_ARG: "  " });
+  assert.equal(blankArg.samplerArg, 1);
+  assert.equal(blankArg.diagnostics.samplerArgSource, "default");
 });

@@ -21,14 +21,32 @@ import { X509Certificate } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { createSecureContext } from "node:tls";
 import { URL } from "node:url";
+import { diag } from "@opentelemetry/api";
 
 const HEADER_NAME = /^[a-z0-9][a-z0-9_.-]*$/;
 const INTEGER_TEXT = /^[+-]?\d+$/;
+const SAMPLER_ARG_TEXT = /^[+-]?(?:\d+\.?\d*|\.\d+)(?:[eE][+-]?\d+)?$/;
 const PEM_CERTIFICATE = /-----BEGIN CERTIFICATE-----[\s\S]*?-----END CERTIFICATE-----/g;
+const DEFAULT_TRACE_SAMPLER: TraceSamplerName = "parentbased_always_on";
+const TRACE_SAMPLER_NAMES: ReadonlySet<string> = new Set<TraceSamplerName>([
+  "always_on",
+  "always_off",
+  "traceidratio",
+  "parentbased_always_on",
+  "parentbased_always_off",
+  "parentbased_traceidratio",
+]);
 
 export type OtlpProtocol = "grpc" | "http/protobuf";
 export type HistogramAggregation = "explicit_bucket_histogram" | "base2_exponential_bucket_histogram";
 export type ConfigSource = "builder" | "environment" | "default";
+export type TraceSamplerName =
+  | "always_on"
+  | "always_off"
+  | "traceidratio"
+  | "parentbased_always_on"
+  | "parentbased_always_off"
+  | "parentbased_traceidratio";
 
 export interface BatchConfig {
   maxQueueSize?: number;
@@ -56,6 +74,10 @@ export interface SdkConfigOptions {
   captureA2aPayloads?: boolean;
   /** Redact credentials and URL details. Defaults to false. */
   redactSensitiveData?: boolean;
+  /** Trace sampler name. Defaults to OTEL_TRACES_SAMPLER or parentbased_always_on. */
+  sampler?: TraceSamplerName | string;
+  /** Sampling ratio for traceidratio and parentbased_traceidratio. Defaults to OTEL_TRACES_SAMPLER_ARG or 1. */
+  samplerArg?: number;
 }
 
 export interface ResolvedBatchConfig {
@@ -81,6 +103,8 @@ export interface ResolvedSdkConfig {
   histogramAggregation: HistogramAggregation;
   captureA2aPayloads: boolean;
   redactSensitiveData: boolean;
+  sampler: TraceSamplerName;
+  samplerArg: number;
   /** Non-secret diagnostic snapshot of this resolved configuration. */
   diagnostics: Readonly<Record<string, string>>;
 }
@@ -169,6 +193,9 @@ export class SdkConfig {
       options.exportTimeoutMillis ?? parseEnvironmentMillis(env.OTEL_EXPORTER_OTLP_TIMEOUT, 10_000, "Invalid OTLP export timeout"),
       "Invalid OTLP export timeout",
     );
+    const traceSampler = resolveTraceSampler(options.sampler, options.samplerArg, env);
+    const ratioSampler = traceSampler.sampler === "traceidratio" ||
+      traceSampler.sampler === "parentbased_traceidratio";
 
     const headersSource = sourceOf(options.headers !== undefined, env.OTEL_EXPORTER_OTLP_HEADERS);
     const sourceHeaders = options.headers !== undefined
@@ -226,6 +253,14 @@ export class SdkConfig {
       metricIntervalSource,
       exportTimeoutSource,
       headersSource,
+      sampler: traceSampler.sampler,
+      samplerSource: traceSampler.samplerSource,
+      ...(ratioSampler
+        ? {
+            samplerArg: String(traceSampler.samplerArg),
+            samplerArgSource: traceSampler.samplerArgSource,
+          }
+        : {}),
     });
 
     const result: ResolvedSdkConfig = {
@@ -251,6 +286,8 @@ export class SdkConfig {
       histogramAggregation,
       captureA2aPayloads,
       redactSensitiveData,
+      sampler: traceSampler.sampler,
+      samplerArg: traceSampler.samplerArg,
       diagnostics,
     };
     if (trustedCertificateData) result.trustedCertificateData = trustedCertificateData;
@@ -302,6 +339,60 @@ function resolveBatch(config: BatchConfig | undefined, defaults: ResolvedBatchCo
 
 function select(explicit: string | undefined, environment: string | undefined, fallback: string): string {
   return explicit ?? (environment?.trim() ? environment : fallback);
+}
+
+interface ResolvedTraceSampler {
+  sampler: TraceSamplerName;
+  samplerArg: number;
+  samplerSource: ConfigSource;
+  samplerArgSource: ConfigSource;
+}
+
+function isTraceSamplerName(value: string): value is TraceSamplerName {
+  return TRACE_SAMPLER_NAMES.has(value);
+}
+
+function resolveTraceSampler(
+  explicitSampler: string | undefined,
+  explicitArg: number | undefined,
+  env: NodeJS.ProcessEnv,
+): ResolvedTraceSampler {
+  const samplerRaw = select(explicitSampler, env.OTEL_TRACES_SAMPLER, DEFAULT_TRACE_SAMPLER);
+  const configuredSource = sourceOf(explicitSampler !== undefined, env.OTEL_TRACES_SAMPLER);
+  const normalized = typeof samplerRaw === "string" ? samplerRaw.toLowerCase() : "";
+  let sampler: TraceSamplerName = DEFAULT_TRACE_SAMPLER;
+  let samplerSource: ConfigSource = "default";
+  if (isTraceSamplerName(normalized)) {
+    sampler = normalized;
+    samplerSource = configuredSource;
+  } else {
+    diag.warn(`Invalid ${explicitSampler !== undefined ? "sampler" : "OTEL_TRACES_SAMPLER"} value; using ${DEFAULT_TRACE_SAMPLER}`);
+  }
+
+  if (sampler !== "traceidratio" && sampler !== "parentbased_traceidratio") {
+    return { sampler, samplerArg: 1, samplerSource, samplerArgSource: "default" };
+  }
+
+  let samplerArg = 1;
+  let samplerArgSource: ConfigSource = "default";
+  if (explicitArg !== undefined) {
+    if (typeof explicitArg === "number" && Number.isFinite(explicitArg) && explicitArg >= 0 && explicitArg <= 1) {
+      samplerArg = explicitArg === 0 ? 0 : explicitArg;
+      samplerArgSource = "builder";
+    } else {
+      diag.warn("Invalid samplerArg value; using 1.0");
+    }
+  } else if (env.OTEL_TRACES_SAMPLER_ARG !== undefined && env.OTEL_TRACES_SAMPLER_ARG.trim() !== "") {
+    const raw = env.OTEL_TRACES_SAMPLER_ARG;
+    const parsed = SAMPLER_ARG_TEXT.test(raw) ? Number(raw) : Number.NaN;
+    if (Number.isFinite(parsed) && parsed >= 0 && parsed <= 1) {
+      samplerArg = parsed === 0 ? 0 : parsed;
+      samplerArgSource = "environment";
+    } else {
+      diag.warn("Invalid OTEL_TRACES_SAMPLER_ARG value; using 1.0");
+    }
+  }
+  return { sampler, samplerArg, samplerSource, samplerArgSource };
 }
 
 function sourceOf(explicit: boolean, environment: string | undefined): ConfigSource {

@@ -48,9 +48,14 @@ import { defaultResource, resourceFromAttributes } from "@opentelemetry/resource
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
+  AlwaysOffSampler,
+  AlwaysOnSampler,
   BatchSpanProcessor,
+  ParentBasedSampler,
+  TraceIdRatioBasedSampler,
   TracerProvider,
   type ReadableSpan,
+  type Sampler,
   type SpanExporter,
 } from "@opentelemetry/sdk-trace";
 import { A2AStreamCancellation } from "./a2a-stream-cancellation.js";
@@ -351,6 +356,7 @@ export class ObservabilitySdk {
 
     this.traceProvider = new TracerProvider({
       resource,
+      sampler: createTraceSampler(config),
       spanProcessors: [
         new A2AStreamCancellation(),
         new BatchSpanProcessor({
@@ -700,8 +706,27 @@ function sameProviderSettings(left: ResolvedSdkConfig, right: ResolvedSdkConfig)
     left.histogramAggregation === right.histogramAggregation &&
     left.captureA2aPayloads === right.captureA2aPayloads &&
     left.redactSensitiveData === right.redactSensitiveData &&
+    left.sampler === right.sampler &&
+    left.samplerArg === right.samplerArg &&
     sameBatch(left.spanBatch, right.spanBatch) &&
     sameBatch(left.logBatch, right.logBatch);
+}
+
+function createTraceSampler(config: ResolvedSdkConfig): Sampler {
+  switch (config.sampler) {
+    case "always_on":
+      return new AlwaysOnSampler();
+    case "always_off":
+      return new AlwaysOffSampler();
+    case "traceidratio":
+      return new TraceIdRatioBasedSampler(config.samplerArg);
+    case "parentbased_always_on":
+      return new ParentBasedSampler({ root: new AlwaysOnSampler() });
+    case "parentbased_always_off":
+      return new ParentBasedSampler({ root: new AlwaysOffSampler() });
+    case "parentbased_traceidratio":
+      return new ParentBasedSampler({ root: new TraceIdRatioBasedSampler(config.samplerArg) });
+  }
 }
 
 function sameBatch(left: ResolvedSdkConfig["spanBatch"], right: ResolvedSdkConfig["spanBatch"]): boolean {
