@@ -19,7 +19,7 @@
 
 import { Role, TaskState } from "@a2a-js/sdk";
 
-/** A2A operations handled by the plugin; names match the official SDK method names. */
+/** A2A operations handled by the adapter; names match the official SDK method names. */
 export const A2A_OPERATIONS = [
   "SendMessage",
   "SendStreamingMessage",

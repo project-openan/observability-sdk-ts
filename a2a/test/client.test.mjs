@@ -20,8 +20,12 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { context, SpanKind, SpanStatusCode, trace } from "@opentelemetry/api";
-import { Client } from "@a2a-js/sdk/client";
-import { createA2APlugin, OpenanA2APlugin } from "../dist/index.js";
+import { Client, ClientFactory } from "@a2a-js/sdk/client";
+import {
+  OpenanA2ATransport,
+  observeA2ATransport,
+  observeA2ATransportFactory,
+} from "../dist/index.js";
 import { A2A, A2AT, captureWarnings, createHarness, spanNamed } from "./helpers.mjs";
 import { agentCard, fakeTransport, pushConfig, SECRET_BODY, sendRequest } from "./fixtures.mjs";
 
@@ -32,16 +36,21 @@ function okStatus(span) {
   assert.equal(span.status.code, SpanStatusCode.OK);
 }
 
+function observedClient(h, transport, options) {
+  return new Client(observeA2ATransport(transport, h.observe, options), agentCard());
+}
+
 test("unary Client call creates a CLIENT span, injects W3C headers and keeps caller headers", async (t) => {
   const h = createHarness();
   t.after(() => h.close());
   const transport = fakeTransport();
   const expected = { ...agentCard() };
   transport.state.results.getTask = async () => expected;
-  const plugin = new OpenanA2APlugin(h.observe);
-  assert.ok(plugin instanceof OpenanA2APlugin);
-  assert.equal(plugin.name, "openan-observability");
-  const client = new Client(transport, agentCard(), { plugins: [plugin] });
+  const observed = new OpenanA2ATransport(transport, h.observe);
+  assert.ok(observed instanceof OpenanA2ATransport);
+  assert.equal(observed.protocolName, "TestTransport");
+  assert.equal(observed.protocolVersion, "1.0");
+  const client = new Client(observed, agentCard());
   const serviceParameters = { authorization: "Bearer caller-secret", "x-custom": "kept" };
 
   const result = await client.getTask({ id: "t1", tenant: "" }, { serviceParameters });
@@ -74,7 +83,7 @@ test("Client span is a child of the caller's active span and the active context 
   const h = createHarness();
   t.after(() => h.close());
   const transport = fakeTransport();
-  const client = new Client(transport, agentCard(), { plugins: [createA2APlugin(h.observe)] });
+  const client = observedClient(h, transport);
   const tracer = h.tracerProvider.getTracer("caller");
   let parentId;
   let stillActive = false;
@@ -98,7 +107,7 @@ test("SendMessage maps message identity and parts without recording message bodi
   const h = createHarness();
   t.after(() => h.close());
   const transport = fakeTransport();
-  const client = new Client(transport, agentCard(), { plugins: [createA2APlugin(h.observe)] });
+  const client = observedClient(h, transport);
 
   await client.sendMessage(sendRequest());
 
@@ -126,11 +135,11 @@ test("SendMessage maps message identity and parts without recording message bodi
   });
 });
 
-test("all eleven official Client methods reach the plugin through the real Client", async (t) => {
+test("all eleven official Client methods reach the adapter through the real Client", async (t) => {
   const h = createHarness();
   t.after(() => h.close());
   const transport = fakeTransport();
-  const client = new Client(transport, agentCard(), { plugins: [createA2APlugin(h.observe)] });
+  const client = observedClient(h, transport);
 
   for await (const _event of client.sendMessageStream(sendRequest())) {
     // no stream events configured for this test
@@ -196,11 +205,43 @@ test("all eleven official Client methods reach the plugin through the real Clien
   }
 });
 
+test("official ClientFactory creates an observed transport from a wrapped factory", async (t) => {
+  const h = createHarness();
+  t.after(() => h.close());
+  const transport = fakeTransport();
+  const created = [];
+  const baseFactory = {
+    protocolName: "JSONRPC",
+    async create(url, card) {
+      created.push({ url, card });
+      return transport;
+    },
+  };
+  const factory = new ClientFactory({
+    transports: [observeA2ATransportFactory(baseFactory, h.observe)],
+  });
+
+  const client = await factory.createFromAgentCard(agentCard());
+  const result = await client.getTask({ id: "t1", tenant: "" });
+
+  assert.equal(result.id, "t1");
+  assert.equal(created.length, 1);
+  assert.equal(created[0].url, "https://agent.example/a2a");
+  assert.equal(created[0].card.name, "Test Agent");
+  assert.equal(transport.calls.length, 1);
+  assert.match(transport.calls[0].options.serviceParameters.traceparent, TRACEPARENT);
+  const [span] = h.spans();
+  assert.equal(span.name, "GetTask");
+  assert.equal(span.kind, SpanKind.CLIENT);
+  assert.equal(span.attributes[OPERATION], "GetTask");
+  okStatus(span);
+});
+
 test("SDK disabled: no spans, metrics or trace headers; enabling again resumes recording", async (t) => {
   const h = createHarness({ enabled: false });
   t.after(() => h.close());
   const transport = fakeTransport();
-  const client = new Client(transport, agentCard(), { plugins: [createA2APlugin(h.observe)] });
+  const client = observedClient(h, transport);
   const serviceParameters = { "x-custom": "kept" };
 
   const first = await client.getTask({ id: "t1", tenant: "" }, { serviceParameters });
@@ -226,13 +267,12 @@ test("attributeProvider adds extension and business attributes; spans record the
   const transport = fakeTransport();
   const calls = [];
   const requested = sendRequest();
-  const plugin = createA2APlugin(h.observe, {
+  const client = observedClient(h, transport, {
     attributeProvider: (operation, request, side) => {
       calls.push({ operation, request, side });
       return { "extension.name": "task-t", "task.type": "diagnosis", "task.object": "patient-1", transport: "jsonrpc" };
     },
   });
-  const client = new Client(transport, agentCard(), { plugins: [plugin] });
 
   const result = await client.sendMessage(requested);
 
@@ -268,14 +308,13 @@ test("attributeProvider failures warn and fall back to protocol attributes", asy
     },
   ];
   let index = 0;
-  const plugin = createA2APlugin(h.observe, {
+  const client = observedClient(h, transport, {
     attributeProvider: () => {
       const next = responses[index];
       index += 1;
       return typeof next === "function" ? next() : next;
     },
   });
-  const client = new Client(transport, agentCard(), { plugins: [plugin] });
 
   for (const id of ["t1", "t2", "t3", "t4", "t5"]) {
     const result = await client.getTask({ id, tenant: "" });
@@ -301,4 +340,51 @@ test("attributeProvider failures warn and fall back to protocol attributes", asy
   ]) {
     assert.ok(messages.includes(needle), needle);
   }
+});
+
+test("unary failures record ERROR spans and metrics, including an undefined rejection", async (t) => {
+  const h = createHarness();
+  t.after(() => h.close());
+  const transport = fakeTransport();
+  const client = observedClient(h, transport);
+
+  transport.state.results.getTask = async () => {
+    throw undefined;
+  };
+  await assert.rejects(client.getTask({ id: "t1", tenant: "" }), (error) => error === undefined);
+
+  transport.state.results.cancelTask = async () => {
+    throw new RangeError("cancel failed");
+  };
+  await assert.rejects(client.cancelTask({ id: "t1", tenant: "", metadata: {} }), RangeError);
+
+  const spans = h.spans();
+  assert.equal(spans.length, 2);
+  const [getTask] = spanNamed(spans, "GetTask");
+  assert.equal(getTask.kind, SpanKind.CLIENT);
+  assert.equal(getTask.status.code, SpanStatusCode.ERROR);
+  assert.equal(getTask.attributes["error.type"], "undefined");
+  assert.equal(getTask.events.length, 0);
+  const [cancel] = spanNamed(spans, "CancelTask");
+  assert.equal(cancel.kind, SpanKind.CLIENT);
+  assert.equal(cancel.status.code, SpanStatusCode.ERROR);
+  assert.equal(cancel.attributes["error.type"], "RangeError");
+  assert.ok(cancel.events.some((event) => event.name === "exception"));
+  assert.equal(trace.getSpan(context.active()), undefined);
+
+  const metrics = await h.metrics();
+  assert.equal(metrics.length, 1);
+  const points = metrics[0].dataPoints;
+  assert.equal(points.length, 2);
+  assert.deepEqual(
+    points.map((point) => point.attributes["error.type"]).sort(),
+    ["RangeError", "undefined"],
+  );
+  for (const point of points) {
+    assert.equal(point.value.count, 1);
+  }
+  assert.deepEqual(
+    points.map((point) => point.attributes[OPERATION]).sort(),
+    ["CancelTask", "GetTask"],
+  );
 });

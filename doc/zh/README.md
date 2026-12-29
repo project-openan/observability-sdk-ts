@@ -14,6 +14,6 @@
 6. [长周期任务与 Webhook](长周期任务与Webhook.md)：`TaskTraceContext` 的捕获/恢复与宿主职责。
 7. [运维排障](运维排障.md)：flush/close/updateExporters、失败计数、诊断、超时与故障排查。
 8. [业务指标视图](业务指标视图.md)：Workflow、A2A-T 与 Agent 执行维度的查询/看板口径示例；使用前核对数据来源与后端能力，文中标注 JavaScript Exemplar 限制。
-9. [A2A 集成指南](A2A集成指南.md)：面向官方 A2A JavaScript SDK 的仓库内可选插件包；依赖现状、本地准备、注册方式、Span/Metric 映射、上下文传播与限制。
+9. [A2A 集成指南](A2A集成指南.md)：面向官方 A2A JavaScript SDK 的仓库内可选适配包；Transport 与请求处理器包装、Span/Metric 映射、上下文传播与限制。
 
-当前 OpenTelemetry JS Metrics SDK 不导出 exemplars。Java 的 Log4j2 Appender 不移植；仓库内面向官方 JavaScript SDK 的可选插件包见 [A2A 集成指南](A2A集成指南.md)。完整已知限制见 [API 参考](API参考.md#known-limitations)。
+当前 OpenTelemetry JS Metrics SDK 不导出 exemplars。Java 专用适配器不移植进核心；仓库内面向官方 JavaScript SDK 的可选适配包见 [A2A 集成指南](A2A集成指南.md)。完整已知限制见 [API 参考](API参考.md#known-limitations)。

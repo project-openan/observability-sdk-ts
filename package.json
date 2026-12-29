@@ -27,6 +27,7 @@
     "typecheck": "tsc --noEmit -p tsconfig.json",
     "test:identity": "npm run build && node scripts/test-instance-identity.mjs",
     "test": "npm run build && node --test test/*.test.mjs",
+    "test:a2a": "npm run build && npm --prefix a2a run build && node a2a/scripts/a2a-transport-smoke.mjs",
     "typecheck:examples": "tsc --noEmit -p tsconfig.examples.json",
     "check:docs": "node scripts/check-doc-links.mjs",
     "check:signals": "node scripts/check-signal-drift.mjs"
