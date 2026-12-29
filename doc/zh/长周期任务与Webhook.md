@@ -73,4 +73,4 @@ await context.with(parent, async () => {
 
 ## 验证边界
 
-TypeScript 测试套件覆盖 `TaskTraceContext` 只捕获 W3C Header、校验与冻结 Header、恢复，以及传播包装器。它使用内存 Exporter 与合成任务，不验证真实数据库、Webhook 认证、任务重放、过期或幂等。真实宿主应测试同一 Trace 中的多个任务、并发重复回调、错误身份、过期与进程重启，然后在 Collector 检查父子关系。
+TypeScript 测试套件覆盖 `TaskTraceContext` 只捕获 W3C Header、校验与冻结 Header、跨线程以及真实 Node 子进程中的恢复，以及传播包装器。它使用内存 Exporter 与合成任务；子进程测试在全新的 Node 进程中恢复持久化载体，并验证子 Span 使用保存的远程父级。它不验证真实数据库、Webhook 认证、任务重放、过期或幂等。真实宿主应测试同一 Trace 中的多个任务、并发重复回调、错误身份、过期以及真实进程重启后的持久化恢复，然后在 Collector 检查父子关系。
