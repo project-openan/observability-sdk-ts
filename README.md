@@ -131,6 +131,10 @@ await sdk.close();</code></pre>
 
 Version 1.0.0 adds boolean automation attributes: `workflow.automated` (workflow trace/log/metric), `workflow.step.automated` (step trace/log only), and `substep.automated` (substep trace/log only). The `agent.lcm` log records Agent lifecycle events (`gen_ai.agent.name`, `agent.role`, `agent.skills`, `agent.state`). Extensions also accept terminal fields on traces and logs: `task.status`, `notification.result`, and `authorization.result`. Authorization metrics are `authorization.count` and `authorization.duration`, and both require `authorization.stage`; the old preauthorize/execute metrics are removed.
 
+## A2A-T extensions
+
+[`examples/extensions.ts`](examples/extensions.ts) exports spans, structured `message` logs, and metrics for all four A2A-T extensions (`task-t`, `negotiation-t`, `notification-t`, and `authorization-t`). It also submits four intentionally invalid samples that are rejected with diagnostics instead of being exported.
+
 ## Low-level A2A integration
 
 For external A2A implementations that own their spans:

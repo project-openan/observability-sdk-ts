@@ -131,6 +131,10 @@ await sdk.close();</code></pre>
 
 1.0.0 新增布尔自动化属性：`workflow.automated`（Workflow Trace/Log/Metric）、`workflow.step.automated`（仅 Step Trace/Log）与 `substep.automated`（仅 Substep Trace/Log）。`agent.lcm` 日志记录 Agent 生命周期事件（`gen_ai.agent.name`、`agent.role`、`agent.skills`、`agent.state`）。扩展也允许在 Trace 与 Log 上记录终态字段：`task.status`、`notification.result` 和 `authorization.result`。Authorization 指标为 `authorization.count` 与 `authorization.duration`，两者都要求 `authorization.stage`；旧的 preauthorize/execute 指标已移除。
 
+## A2A-T 扩展
+
+[`examples/extensions.ts`](examples/extensions.ts) 导出全部四类 A2A-T 扩展（`task-t`、`negotiation-t`、`notification-t` 和 `authorization-t`）的 Span、结构化 `message` 日志与 Metric，并提交四个故意非法的样本；这些样本只会产生诊断，不会被导出。
+
 ## 低层 A2A 集成
 
 面向自行管理 Span 的外部 A2A 实现：
