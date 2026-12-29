@@ -1,0 +1,98 @@
+# OpenTelemetry Collector (contrib) configuration with server TLS and bearer
+# token authentication, for testing the SDK's `trustedCertificate` and
+# `headers` options against a real receiver.
+#
+# The `bearertokenauth` extension is part of the contrib distribution, so this
+# example uses `otel/opentelemetry-collector-contrib:0.139.0` (the cached core
+# image used by `npm run test:collector` does not include it; the security
+# smoke exercises bearer and custom headers through a local HTTPS gateway in
+# front of the core Collector instead).
+#
+# 1. Generate a throwaway server certificate for localhost (never commit keys):
+#
+#      mkdir -p otel-certs otel-out
+#      openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 2 \
+#        -keyout otel-certs/server-key.pem -out otel-certs/server-cert.pem \
+#        -subj "/CN=localhost" \
+#        -addext "subjectAltName=DNS:localhost,IP:127.0.0.1" \
+#        -addext "basicConstraints=critical,CA:FALSE" \
+#        -addext "keyUsage=critical,digitalSignature,keyEncipherment" \
+#        -addext "extendedKeyUsage=serverAuth"
+#
+#    With this self-signed certificate, point the SDK at the certificate file
+#    with `trustedCertificate: "otel-certs/server-cert.pem"` and use
+#    `https://localhost:4318` (or `https://localhost:4317` for gRPC). To test
+#    mTLS instead, issue a server certificate from a CA and add
+#    `client_ca_file: /etc/otelcol-contrib/certs/ca-cert.pem` under both `tls:`
+#    blocks, then configure the SDK's `clientCertificate`/`clientPrivateKey`.
+#
+# 2. Run the Collector:
+#
+#      OPENAN_OTLP_TOKEN=my-secret-token docker run --rm --name openan-otel-auth \
+#        -p 127.0.0.1:4317:4317 -p 127.0.0.1:4318:4318 \
+#        -e OPENAN_OTLP_TOKEN \
+#        -v "$PWD/examples/collector/collector-auth-tls-config.yaml:/etc/otelcol-contrib/config.yaml:ro" \
+#        -v "$PWD/otel-certs:/etc/otelcol-contrib/certs:ro" \
+#        -v "$PWD/otel-out:/out" \
+#        otel/opentelemetry-collector-contrib:0.139.0 --config=/etc/otelcol-contrib/config.yaml
+#
+# 3. Configure the SDK:
+#
+#      ObservabilitySdk.start({
+#        serviceName: "my-service",
+#        endpoint: "https://localhost:4318",
+#        protocol: "http/protobuf",
+#        trustedCertificate: "otel-certs/server-cert.pem",
+#        headers: { authorization: "Bearer my-secret-token" },
+#      });
+#
+# Requests without a valid bearer token are rejected by the Collector with
+# HTTP 401 / gRPC UNAUTHENTICATED. Exported signals are written as JSON lines
+# to `/out/otel-auth-signals.json`.
+
+extensions:
+  bearertokenauth:
+    scheme: Bearer
+    token: ${env:OPENAN_OTLP_TOKEN}
+
+receivers:
+  otlp:
+    protocols:
+      grpc:
+        endpoint: 0.0.0.0:4317
+        tls:
+          cert_file: /etc/otelcol-contrib/certs/server-cert.pem
+          key_file: /etc/otelcol-contrib/certs/server-key.pem
+        auth:
+          authenticator: bearertokenauth
+      http:
+        endpoint: 0.0.0.0:4318
+        tls:
+          cert_file: /etc/otelcol-contrib/certs/server-cert.pem
+          key_file: /etc/otelcol-contrib/certs/server-key.pem
+        auth:
+          authenticator: bearertokenauth
+
+processors:
+  batch: {}
+
+exporters:
+  file:
+    path: /out/otel-auth-signals.json
+    flush_interval: 100ms
+
+service:
+  extensions: [bearertokenauth]
+  pipelines:
+    traces:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [file]
+    metrics:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [file]
+    logs:
+      receivers: [otlp]
+      processors: [batch]
+      exporters: [file]

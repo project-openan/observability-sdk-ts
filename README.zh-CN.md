@@ -310,7 +310,15 @@ npm run check:signals</code></pre>
 
 示例按包名导入，因此必须先运行 `npm run build` 生成 `dist` 声明文件，再运行 `npm run typecheck:examples`。
 
-`npm test` 会构建包并运行 `test/*.test.mjs` 中的 71 个 `node:test` 用例，不依赖外部 Collector；HTTP/protobuf 测试会启动本地回环 HTTP 服务。`npm run test:identity` 是独立的实例标识冒烟脚本。测试覆盖 YAML 一致性、信号校验、流式父子语义、扩展规则、载荷/脱敏行为、通用日志与异常、指标、配置/环境变量（含 PEM/DER CA 与客户端 TLS 校验）、HTTP Exporter 路径与 Header、运行时生命周期与启停开关、Exporter 替换与失败路径、实例标识、Instrumentation Scope 与 Provider getter、Java 风格诊断、传播包装器、`TaskTraceContext` 与 `A2AStreamCancellation`。
+`npm test` 会构建包并运行 `test/*.test.mjs` 中的 `node:test` 测试套件，不依赖外部 Collector；HTTP/protobuf 测试会启动本地回环 HTTP 服务。`npm run test:identity` 是独立的实例标识冒烟脚本。测试覆盖 YAML 一致性、信号校验、流式父子语义、扩展规则、载荷/脱敏行为、通用日志与异常、指标、配置/环境变量（含 PEM/DER CA 与客户端 TLS 校验）、HTTP Exporter 路径与 Header、运行时生命周期与启停开关、Exporter 替换与失败路径、实例标识、Instrumentation Scope 与 Provider getter、Java 风格诊断、传播包装器、`TaskTraceContext`、`A2AStreamCancellation`，以及 Collector 冒烟辅助函数（配置生成、参数构造、探针矩阵、NDJSON 解析与信号查找）。
+
+真实链路集成冒烟测试是可选命令，默认 `npm test` 不依赖它们：
+
+<pre><code>npm run test:collector   # 真实 Docker Collector：OTLP HTTP/protobuf + gRPC，覆盖明文、TLS 与 mTLS
+npm run test:security    # 真实 Docker Collector：TLS/mTLS/主机名校验拒绝、认证 Header、故障恢复与 flush 超时
+npm run test:integration # 依次运行以上两个脚本</code></pre>
+
+`npm run test:collector` 需要 Docker 与已缓存的 `otel/opentelemetry-collector:0.139.0` 镜像（可用 `OPENAN_COLLECTOR_IMAGE` 覆盖），以及 OpenSSL（`PATH` 中的 `openssl`、`OPENSSL_BIN`，或 Git for Windows 自带的 `openssl.exe`）。脚本在临时目录生成一次性 CA、服务端证书与客户端证书，启动一个带六个 OTLP 接收端的 Collector，对每种模式通过公开的 `ObservabilitySdk` 导出 trace、counter 与 log，并断言 Collector `file` Exporter 写出的 JSON。`npm run test:security` 使用相同的前提与镜像：启动一个带明文、TLS、mTLS 与仅 `localhost` 证书接收端的核心 Collector，验证：Collector 尚未启动时导出快速失败、同一 Endpoint 在 Collector 就绪后恢复成功；正确的 CA、主机名与客户端证书在 HTTP/protobuf 下成功；错误的 CA、主机名不匹配、缺少客户端证书、来自另一无关 CA 的客户端证书在 HTTP/protobuf 与 gRPC 下均被拒绝，且没有任何遥测到达 Collector；客户端证书与私钥不匹配会被 SDK 拒绝；通过 `headers` 配置的 `Authorization: Bearer` 与自定义 `x-openan-api-key` 会到达 Collector 前置的本地 HTTPS 认证网关，缺失或错误的值得到 401 且不会被转发；接收端接受连接但永不响应时，短超时的 `flush()` 在有限时间内返回 `false`。Bearer 校验使用本地网关，是因为已缓存的核心 Collector 镜像不含 contrib 的 `bearertokenauth` 扩展；[examples/collector/collector-auth-tls-config.yaml](examples/collector/collector-auth-tls-config.yaml) 给出 contrib 部署形态，[examples/collector/collector-config.yaml](examples/collector/collector-config.yaml) 给出可直接用 Docker 运行的明文本地 Collector。退出时会清理容器、证书与输出（`-- --keep` 保留临时目录；`-- --strict` 让缺少前提条件直接失败而不是 `SKIP`）。两个冒烟脚本都不发布任何内容，也不修改包版本。
 
 `npm run check:docs` 校验本地 Markdown 链接。`npm run check:signals` 将三份随包 YAML 与 Java 检出逐字节比较（默认使用同级目录 `../observability-sdk-java`，也可传入其他路径或设置 `JAVA_SDK_ROOT`）。CI 会运行这些检查，并在 Node 22 和 24 上执行类型检查、构建、核心与适配器测试；适配器消费者冒烟测试在 Node 24 上运行。
 
