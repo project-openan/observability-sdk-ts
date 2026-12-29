@@ -68,6 +68,7 @@ export function selectExtension(
   definitions: ReadonlyMap<string, SignalDefinition>,
   catalog: SignalCatalog = SIGNAL_CATALOG,
 ): SignalDefinition | undefined {
+  const extensionKey = `${catalog.a2a.attributePrefix}extension.name`;
   if (attributes === null || attributes === undefined || typeof attributes !== "object" || Array.isArray(attributes)) {
     throw new ValidationFailure("INVALID_ARGUMENT");
   }
@@ -75,15 +76,15 @@ export function selectExtension(
   let extensionValue: unknown;
   for (const [rawKey, value] of Object.entries(attributes)) {
     if (shortName(rawKey, catalog) === "extension.name") {
-      if (found) throw new ValidationFailure("INVALID_VALUE");
+      if (found) throw new ValidationFailure("INVALID_VALUE", rawKey);
       found = true;
       extensionValue = value;
     }
   }
   if (!found) return undefined;
-  if (typeof extensionValue !== "string") throw new ValidationFailure("INVALID_VALUE");
+  if (typeof extensionValue !== "string") throw new ValidationFailure("INVALID_VALUE", extensionKey);
   const definition = definitions.get(extensionValue.toLowerCase());
-  if (!definition) throw new ValidationFailure("INVALID_EXTENSION");
+  if (!definition) throw new ValidationFailure("INVALID_EXTENSION", extensionKey);
   return definition;
 }
 
@@ -104,17 +105,17 @@ export function convertAttributes(
   const converted: Record<string, AttributeValue> = {};
   const seen = new Set<string>();
   for (const [rawKey, value] of Object.entries(input)) {
-    if (typeof rawKey !== "string") throw new ValidationFailure("INVALID_ATTRIBUTE");
     const key = shortName(rawKey, catalog);
     const definition = catalog.attributes.get(key);
     if (
+      typeof rawKey !== "string" ||
       !definition ||
       (rawKey !== key && rawKey !== definition.name) ||
       seen.has(key) ||
       !definition.signals.includes(signal) ||
       (allowed !== undefined && !allowed.has(key))
     ) {
-      throw new ValidationFailure("INVALID_ATTRIBUTE");
+      throw new ValidationFailure("INVALID_ATTRIBUTE", rawKey);
     }
     seen.add(key);
     converted[definition.name] = convertValue(key, value, definition.valueType, definition.values, redact);
@@ -130,29 +131,29 @@ function convertValue(
   redact: boolean,
 ): AttributeValue {
   if (valueType === "integer") {
-    if (typeof value !== "number" || !Number.isSafeInteger(value)) throw new ValidationFailure("INVALID_TYPE");
-    if (key === "parts.number" && value < 0) throw new ValidationFailure("INVALID_VALUE");
+    if (typeof value !== "number" || !Number.isSafeInteger(value)) throw new ValidationFailure("INVALID_TYPE", key);
+    if (key === "parts.number" && value < 0) throw new ValidationFailure("INVALID_VALUE", key);
     return value;
   }
   if (valueType === "boolean") {
-    if (typeof value !== "boolean") throw new ValidationFailure("INVALID_TYPE");
+    if (typeof value !== "boolean") throw new ValidationFailure("INVALID_TYPE", key);
     return value;
   }
   if (valueType === "string_array") {
-    if (!Array.isArray(value) || value.length === 0) throw new ValidationFailure("INVALID_VALUE");
+    if (!Array.isArray(value) || value.length === 0) throw new ValidationFailure("INVALID_VALUE", key);
     return value.map((item) => {
-      if (typeof item !== "string" || !item.trim()) throw new ValidationFailure("INVALID_VALUE");
+      if (typeof item !== "string" || !item.trim()) throw new ValidationFailure("INVALID_VALUE", key);
       return clean(item, redact);
     });
   }
-  if (typeof value !== "string") throw new ValidationFailure("INVALID_TYPE");
+  if (typeof value !== "string") throw new ValidationFailure("INVALID_TYPE", key);
   let result = value;
   if (allowedValues.size > 0) {
     result = value.toLowerCase();
-    if (!allowedValues.has(result)) throw new ValidationFailure("INVALID_VALUE");
+    if (!allowedValues.has(result)) throw new ValidationFailure("INVALID_VALUE", key);
   }
-  if (key === "gen_ai.system" && result !== "a2a") throw new ValidationFailure("INVALID_VALUE");
-  if (key === "operation.name" && !result.trim()) throw new ValidationFailure("INVALID_VALUE");
+  if (key === "gen_ai.system" && result !== "a2a") throw new ValidationFailure("INVALID_VALUE", key);
+  if (key === "operation.name" && !result.trim()) throw new ValidationFailure("INVALID_VALUE", key);
   return key === "request" || key === "response" ? cleanPayload(result, redact) : clean(result, redact);
 }
 
@@ -169,16 +170,16 @@ export function convertSignal(
   if (requireFields) {
     for (const key of definition.required) {
       const name = catalog.attributes.get(key)?.name ?? A2AT_PREFIX + key;
-      if (!Object.hasOwn(attributes, name)) throw new ValidationFailure("MISSING_REQUIRED_ATTRIBUTE");
+      if (!Object.hasOwn(attributes, name)) throw new ValidationFailure("MISSING_REQUIRED_ATTRIBUTE", name);
     }
   }
   const extension = attributes[A2AT_PREFIX + "extension.name"];
   const taskType = attributes[A2AT_PREFIX + "task.type"];
-  if (
-    (extension !== undefined && extension !== definition.extension) ||
-    (taskType !== undefined && typeof taskType === "string" && !taskType.trim())
-  ) {
-    throw new ValidationFailure("INVALID_VALUE");
+  if (extension !== undefined && extension !== definition.extension) {
+    throw new ValidationFailure("INVALID_VALUE", `${A2AT_PREFIX}extension.name`);
+  }
+  if (taskType !== undefined && typeof taskType === "string" && !taskType.trim()) {
+    throw new ValidationFailure("INVALID_VALUE", `${A2AT_PREFIX}task.type`);
   }
   return attributes;
 }
@@ -214,7 +215,7 @@ export function convertGeneralLogAttributes(
   const converted = Object.create(null) as Record<string, AttributeValue>;
   for (const [key, value] of Object.entries(input)) {
     if (typeof key !== "string" || !key.trim() || value === null || value === undefined) {
-      throw new ValidationFailure("INVALID_VALUE");
+      throw new ValidationFailure("INVALID_VALUE", key);
     }
     if (redact && SENSITIVE_KEY.test(key)) {
       converted[key] = "[REDACTED]";
@@ -224,18 +225,18 @@ export function convertGeneralLogAttributes(
       converted[key] = value;
     } else if (typeof value === "number") {
       if (!Number.isFinite(value) || (Number.isInteger(value) && !Number.isSafeInteger(value))) {
-        throw new ValidationFailure("INVALID_VALUE");
+        throw new ValidationFailure("INVALID_VALUE", key);
       }
       converted[key] = value;
     } else if (Array.isArray(value)) {
       const cleaned: string[] = [];
       for (const item of value) {
-        if (typeof item !== "string") throw new ValidationFailure("INVALID_VALUE");
+        if (typeof item !== "string") throw new ValidationFailure("INVALID_VALUE", key);
         cleaned.push(clean(item, redact));
       }
       converted[key] = cleaned;
     } else {
-      throw new ValidationFailure("INVALID_TYPE");
+      throw new ValidationFailure("INVALID_TYPE", key);
     }
   }
   return converted;

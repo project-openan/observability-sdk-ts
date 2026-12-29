@@ -28,7 +28,7 @@ import {
 } from "@opentelemetry/api";
 import { clean, convertSignal, removeA2aPayloads } from "./_attributes.js";
 import type { SignalCatalog, SignalDefinition } from "./definitions.js";
-import { rejectionReason } from "./validation.js";
+import { describeRejection } from "./validation.js";
 
 export class ObservationSpan {
   private ended = false;
@@ -70,7 +70,7 @@ export class ObservationSpan {
       );
       this.span.setAttributes(removeA2aPayloads(converted, this.captureA2aPayloads, this.catalog));
     } catch (error) {
-      console.warn(`Observation span attributes rejected reason=${rejectionReason(error)}`);
+      console.warn(`Observation span attributes rejected ${describeRejection(error)}`);
     }
   }
 

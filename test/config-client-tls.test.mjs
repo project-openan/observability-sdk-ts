@@ -63,19 +63,19 @@ test("client TLS rejects missing files and PEM material that cannot be loaded", 
     new SdkConfig({ endpoint: ENDPOINT, clientCertificate, clientPrivateKey }).resolve({});
 
   assert.throws(() => resolve(missing, privateKey), {
-    message: "Invalid OTLP client certificate",
+    message: 'Invalid OTLP client certificate (option "clientCertificate"): cannot read the configured file',
   });
   assert.throws(() => resolve(certificate, missing), {
-    message: "Invalid OTLP client private key",
+    message: 'Invalid OTLP client private key (option "clientPrivateKey"): cannot read the configured file',
   });
 
   const plainText = join(directory, "plain.txt");
   writeFileSync(plainText, "not a PEM file\n");
   assert.throws(() => resolve(plainText, privateKey), {
-    message: "Invalid OTLP client certificate",
+    message: 'Invalid OTLP client certificate (option "clientCertificate"): expected a PEM certificate',
   });
   assert.throws(() => resolve(certificate, plainText), {
-    message: "Invalid OTLP client private key",
+    message: 'Invalid OTLP client private key (option "clientPrivateKey"): expected a PEM private key',
   });
 
   const invalidCertificate = join(directory, "invalid-cert.pem");
@@ -84,7 +84,7 @@ test("client TLS rejects missing files and PEM material that cannot be loaded", 
     "-----BEGIN CERTIFICATE-----\nnot-a-certificate\n-----END CERTIFICATE-----\n",
   );
   assert.throws(() => resolve(invalidCertificate, privateKey), {
-    message: "Invalid OTLP client certificate",
+    message: 'Invalid OTLP client certificate (option "clientCertificate"): expected a PEM certificate',
   });
 
   const invalidKey = join(directory, "invalid-key.pem");
@@ -93,13 +93,13 @@ test("client TLS rejects missing files and PEM material that cannot be loaded", 
     "-----BEGIN PRIVATE KEY-----\nnot-a-private-key\n-----END PRIVATE KEY-----\n",
   );
   assert.throws(() => resolve(certificate, invalidKey), {
-    message: "Invalid OTLP TLS configuration",
+    message: "Invalid OTLP TLS configuration: the client certificate and private key must be a matching PEM pair",
   });
 
   const truncatedKey = join(directory, "truncated-key.pem");
   writeFileSync(truncatedKey, "-----BEGIN PRIVATE KEY-----\ntruncated\n");
   assert.throws(() => resolve(certificate, truncatedKey), {
-    message: "Invalid OTLP client private key",
+    message: 'Invalid OTLP client private key (option "clientPrivateKey"): expected a PEM private key',
   });
 });
 
@@ -120,6 +120,6 @@ test("client TLS rejects a private key that does not match the certificate", (t)
     clientCertificate: certificate,
     clientPrivateKey: mismatchedKey,
   }).resolve({}), {
-    message: "Invalid OTLP TLS configuration",
+    message: "Invalid OTLP TLS configuration: the client certificate and private key must be a matching PEM pair",
   });
 });

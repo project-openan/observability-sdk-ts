@@ -45,6 +45,13 @@ The bundled catalog contains 65 attributes, 17 metrics, 5 log names, and 19 trac
 
 <pre><code>npm install openan-observability-sdk</code></pre>
 
+The package is not published to npm yet. Until it is, build a tarball from a checkout and install that file:
+
+<pre><code>npm pack
+npm install ./openan-observability-sdk-&lt;version&gt;.tgz</code></pre>
+
+The package is ESM-only. The project that imports it needs `"type": "module"` in its `package.json` (or another ESM setting, such as `.mts` files or a bundler that resolves ESM); a CommonJS project cannot `require()` it.
+
 ## Quick start
 
 <pre><code>import { LogSeverity, ObservabilitySdk, SignalKind } from "openan-observability-sdk";
@@ -131,6 +138,10 @@ await sdk.close();</code></pre>
 
 Version 1.0.0 adds boolean automation attributes: `workflow.automated` (workflow trace/log/metric), `workflow.step.automated` (step trace/log only), and `substep.automated` (substep trace/log only). The `agent.lcm` log records Agent lifecycle events (`gen_ai.agent.name`, `agent.role`, `agent.skills`, `agent.state`). Extensions also accept terminal fields on traces and logs: `task.status`, `notification.result`, and `authorization.result`. Authorization metrics are `authorization.count` and `authorization.duration`, and both require `authorization.stage`; the old preauthorize/execute metrics are removed.
 
+## A2A-T extensions
+
+[`examples/extensions.ts`](examples/extensions.ts) exports spans, structured `message` logs, and metrics for all four A2A-T extensions (`task-t`, `negotiation-t`, `notification-t`, and `authorization-t`). It also submits four intentionally invalid samples that are rejected with diagnostics instead of being exported.
+
 ## Low-level A2A integration
 
 For external A2A implementations that own their spans:
@@ -216,12 +227,14 @@ Framework recipes are in [examples/pino_log_bridge.ts](examples/pino_log_bridge.
 
 ## OTLP configuration
 
-Durations in the TypeScript configuration API are milliseconds. Explicit `SdkConfig` options take precedence over nonblank environment values, which take precedence over defaults; each option is resolved independently. Explicit `headers` replace the environment header set rather than merging with it.
+Durations in the TypeScript configuration API are milliseconds. Explicit `SdkConfig` options take precedence over nonblank environment values, which take precedence over defaults; each option is resolved independently. Explicit `headers` replace the environment header set rather than merging with it. Trace sampler values follow OpenTelemetry fallback behavior rather than throwing on invalid input; see [Trace sampling](#trace-sampling).
 
 | Field | Environment variable | Default |
 |---|---|---|
 | `endpoint` | `OTEL_EXPORTER_OTLP_ENDPOINT` | gRPC: `http://localhost:4317`; HTTP/protobuf: `http://localhost:4318` |
 | `protocol` | `OTEL_EXPORTER_OTLP_PROTOCOL` | `grpc`; also supports `http/protobuf` |
+| `sampler` | `OTEL_TRACES_SAMPLER` | `parentbased_always_on`; also supports `always_on`, `always_off`, `traceidratio`, `parentbased_always_off`, and `parentbased_traceidratio` |
+| `samplerArg` | `OTEL_TRACES_SAMPLER_ARG` | `1.0` for ratio samplers; ignored by the other samplers |
 | `serviceName` | `OTEL_SERVICE_NAME` | `unknown_service` |
 | `metricIntervalMillis` | `OTEL_METRIC_EXPORT_INTERVAL` | `60000` |
 | `exportTimeoutMillis` | `OTEL_EXPORTER_OTLP_TIMEOUT` | `10000`; `0` means no exporter deadline |
@@ -246,6 +259,14 @@ Environment header values use `%XX` decoding and `+` is decoded as a space (Java
 
 The setting is case-insensitive. TypeScript accepts it as the explicit `histogramAggregation` option as well as through `OTEL_EXPORTER_OTLP_METRICS_DEFAULT_HISTOGRAM_AGGREGATION`; Java exposes it through the environment only.
 
+### Trace sampling
+
+`sampler` and `samplerArg` configure the OpenTelemetry JS `TracerProvider` sampler from `OTEL_TRACES_SAMPLER` and `OTEL_TRACES_SAMPLER_ARG`, or from explicit options. Supported names are `always_on`, `always_off`, `traceidratio`, `parentbased_always_on` (default), `parentbased_always_off`, and `parentbased_traceidratio`. Names are case-insensitive; the JS SDK does not implement `jaeger_remote` or `xray`. Sampling affects traces only, not metrics or logs.
+
+`samplerArg` is a finite ratio in `[0, 1]` (explicit option: number; environment: base-10 number, including scientific notation). It defaults to `1.0` and is read only when the resolved sampler is `traceidratio` or `parentbased_traceidratio`; other samplers ignore it. `0` samples nothing, `1` samples everything, and intermediate ratios sample by trace ID. Parent-based samplers inherit the sampled flag from a valid parent span context.
+
+An unrecognized sampler name or invalid ratio logs an OpenTelemetry diagnostic warning and falls back to `parentbased_always_on` or `1.0` instead of throwing; an invalid explicit value falls back to the default, not to the environment value. `sampler` and `samplerArg` are fixed at startup and changes are rejected by `updateExporters`. `diagnosticSummary()` always reports `sampler` and `samplerSource`, and for ratio samplers also `samplerArg` and `samplerArgSource`. The Java core SDK v1.0.0 does not expose a sampler option.
+
 ### Instance identity
 
 The trace, metric, and log providers share one resource. `service.instance.id` is resolved like Java:
@@ -263,15 +284,16 @@ The resolved instance identity is fixed at startup and is not changed by `update
 
 - `sdk.isEnabled()` and `sdk.runtimeStatus()` reflect the configured recording switch only. `runtimeStatus()` returns a frozen `{ enabled, closed, reconfiguring }` snapshot. `setEnabled()` works even after `close()`, and `close()` does not force `enabled` to false. New signals are skipped whenever the switch is off.
 - `sdk.signalDefinitionVersions()` returns a frozen `{ a2at: "1.0.0", agent: "1.0.0", workflow: "1.0.0" }`.
-- `sdk.diagnosticSummary()` returns a frozen string map with the Java `SdkConfig` keys: `endpointOrigin`, `protocol`, `serviceName`, `metricInterval`, `exportTimeout`, `histogramAggregation`, `captureA2aPayloads`, `redactSensitiveData`, `endpointSource`, `protocolSource`, `serviceNameSource`, `metricIntervalSource`, `exportTimeoutSource`, `headersSource`, `histogramAggregationSource`, and `sdkVersion`. `endpointOrigin` keeps the configured raw authority (`scheme://authority`, preserving host casing and explicit default ports) rather than a URL-normalized origin. `metricInterval` and `exportTimeout` use Java `Duration.toString()` style, for example `PT1M`, `PT1H`, `PT10S`, `PT1M30S`, and `PT0S`. For provider-fixed settings (`serviceName`, `metricInterval`, `histogramAggregation`), the reported sources remain the startup sources after `updateExporters`; export-setting sources reflect the active configuration. `sdkVersion` is read from `package.json` and is `"unknown"` when unavailable. Endpoint paths, headers, and TLS material are omitted.
+- `sdk.diagnosticSummary()` returns a frozen string map with the Java `SdkConfig` keys plus the TypeScript sampler keys: `endpointOrigin`, `protocol`, `serviceName`, `metricInterval`, `exportTimeout`, `histogramAggregation`, `captureA2aPayloads`, `redactSensitiveData`, `sampler`, `endpointSource`, `protocolSource`, `serviceNameSource`, `metricIntervalSource`, `exportTimeoutSource`, `headersSource`, `histogramAggregationSource`, `samplerSource`, and `sdkVersion`. For ratio samplers it also includes `samplerArg` and `samplerArgSource`. `endpointOrigin` keeps the configured raw authority (`scheme://authority`, preserving host casing and explicit default ports) rather than a URL-normalized origin. `metricInterval` and `exportTimeout` use Java `Duration.toString()` style, for example `PT1M`, `PT1H`, `PT10S`, `PT1M30S`, and `PT0S`. For provider-fixed diagnostic fields (`serviceName`, `metricInterval`, `histogramAggregation`, `sampler`, `samplerArg`), the reported sources remain the startup sources after `updateExporters`; export-setting sources reflect the active configuration. `sdkVersion` is read from `package.json` and is `"unknown"` when unavailable. Endpoint paths, headers, and TLS material are omitted.
 - `sdk.exportFailureCounts()` returns frozen cumulative failed export batches `{ trace, metric, log }`. Counts are never reset by `flush()` or `updateExporters()`.
-- `sdk.flush(timeoutMillis?)` / `sdk.forceFlush(timeoutMillis?)` return `false` when a provider's `forceFlush` fails or exceeds the timeout, or when an exporter has failed since the previous flush. `sdk.close()` is idempotent and flushes/shuts down providers.
+- `sdk.flush(timeoutMillis?)` / `sdk.forceFlush(timeoutMillis?)` return `false` when a provider's `forceFlush` fails or exceeds the timeout, or when an exporter has failed since the previous flush. `sdk.close()` is idempotent, flushes/shuts down providers, and retires every exporter; export failures during the final flush are reported as `Observation export failed during close ...` warnings, while any other shutdown failure rejects the returned promise.
 
 `SdkConfig.diagnosticSummary(environ?)` returns the same string-keyed configuration summary without the SDK version or provider source overrides. Duration values use Java `Duration.toString()` style: `60000` ms is `PT1M`, `3600000` ms is `PT1H`, `10000` ms is `PT10S`, `90000` ms is `PT1M30S`, and `0` ms is `PT0S`.
 
 ### Replacing exporters
 
-`sdk.updateExporters(config)` builds replacement exporters, flushes the current providers, and swaps the exporters used by the existing trace, metric, and log pipelines. It returns `false` when the SDK is closed or already reconfiguring, when the configuration cannot be resolved, when exporter construction fails, when provider-fixed settings differ, when the pre-swap provider flush fails or exceeds its timeout, or when the SDK closes during that flush. Only `endpoint`, `protocol`, `headers`, `exportTimeoutMillis`, and TLS credentials may change. Provider-fixed settings are `serviceName`, `metricIntervalMillis`, `histogramAggregation`, `captureA2aPayloads`, `redactSensitiveData`, `spanBatch`, and `logBatch`. `enabled` is neither compared nor applied.
+`sdk.updateExporters(config)` builds replacement exporters, flushes the current providers, and swaps the exporters used by the existing trace, metric, and log pipelines. Options that are not set keep the active exporter configuration, so a partial update such as `{ headers }` only replaces the headers. It returns `false` when the SDK is closed or already reconfiguring, when the configuration cannot be resolved, when exporter construction fails, when provider-fixed settings differ, when the pre-swap provider flush fails or exceeds its timeout, or when the SDK closes during that flush; every failed update also writes one `Observation exporter update failed reason=<REASON>` warning that names the cause without echoing secrets. Only `endpoint`, `protocol`, `headers`, `exportTimeoutMillis`, and TLS credentials may change. Provider-fixed settings are `serviceName`, `metricIntervalMillis`, `histogramAggregation`, `captureA2aPayloads`, `redactSensitiveData`, `spanBatch`, `logBatch`, `sampler`, and `samplerArg`. `enabled` is neither compared nor applied.
+
 
 If the SDK closes while the pre-swap flush is in progress, the replacement exporters are shut down and the update fails without installing them. After installation, a failure to shut down an old exporter makes the update return `false`, but the replacement remains active; `diagnosticSummary()` reports the active configuration. In-flight exports are allowed to finish before a retired exporter is shut down.
 
@@ -310,7 +332,20 @@ npm run check:signals</code></pre>
 
 The examples import the package by name, so `npm run build` must run before `npm run typecheck:examples` to produce the `dist` declarations.
 
-`npm test` builds the package and runs 71 `node:test` cases in `test/*.test.mjs` without an external Collector; the HTTP/protobuf test starts a local loopback HTTP server. `npm run test:identity` is a separate instance-identity smoke script. Tests cover YAML parity, signal validation, streaming parent/child semantics, extension rules, payload/redaction behavior, general logs and exceptions, metrics, config/environment handling including PEM/DER CA and client TLS validation, HTTP exporter paths and headers, runtime lifecycle and enable toggles, exporter replacement and failure paths, instance identity, instrumentation scope and provider getters, Java-style diagnostics, propagation wrappers, `TaskTraceContext`, and `A2AStreamCancellation`.
+### Running the examples
+After `npm run build`, run an example directly with Node and a Collector listening on the endpoint the example uses (`http://localhost:4318` unless the example says otherwise). Node 22.6 through 23.5 needs the type-stripping flag; later versions do not:
+<pre><code>node --experimental-strip-types examples/task_t_http.ts</code></pre>
+`examples/extensions.ts` also prints its rejection diagnostics when no Collector is listening, but its final `flush()` then fails and the example exits with `Flush failed or timed out`.
+`npm test` builds the package and runs the `node:test` suite in `test/*.test.mjs` without an external Collector; the HTTP/protobuf test starts a local loopback HTTP server. `npm run test:identity` is a separate instance-identity smoke script. Tests cover YAML parity, signal validation, streaming parent/child semantics, extension rules, payload/redaction behavior, general logs and exceptions, metrics, config/environment handling including PEM/DER CA and client TLS validation, HTTP exporter paths and headers, runtime lifecycle and enable toggles, exporter replacement and failure paths, instance identity, instrumentation scope and provider getters, Java-style diagnostics, propagation wrappers, `TaskTraceContext`, `A2AStreamCancellation`, and the Collector smoke helpers (config generation, argument building, probe matrix, NDJSON parsing, and signal lookup).
+
+Real-chain integration smoke tests are opt-in and never required by `npm test`:
+
+<pre><code>npm run test:collector   # real Docker Collector: OTLP HTTP/protobuf + gRPC over plaintext, TLS, and mTLS
+npm run test:security    # real Docker Collector: TLS/mTLS/hostname rejection, auth headers, recovery, flush timeout
+npm run test:integration # both in order</code></pre>
+
+`npm run test:collector` requires Docker with the cached `otel/opentelemetry-collector:0.139.0` image (or `OPENAN_COLLECTOR_IMAGE`) and OpenSSL (`openssl` on `PATH`, `OPENSSL_BIN`, or Git for Windows' bundled `openssl.exe`). It generates a throwaway CA, server, and client certificate in a temporary directory, starts one Collector with six OTLP receivers, exports a trace, a counter, and a log through the public `ObservabilitySdk` for every mode, and asserts the JSON written by the Collector `file` exporter. `npm run test:security` uses the same prerequisites and image: it starts one core Collector with plaintext, TLS, mTLS, and `localhost`-only receivers, then proves that exports to a not-yet-running Collector fail fast and succeed at the same endpoint once it is up; that the correct CA, hostname, and client certificate work over HTTP/protobuf; that a wrong CA, a hostname mismatch, a missing client certificate, and a client certificate from a second, unrelated CA are rejected over both HTTP/protobuf and gRPC without any telemetry reaching the Collector; that a mismatched client certificate/key pair is rejected by the SDK; that `Authorization: Bearer` and a custom `x-openan-api-key` header configured through `headers` reach a local HTTPS authentication gateway in front of the Collector while missing or wrong values are answered with 401 and never forwarded; and that `flush()` with a short timeout returns `false` in bounded time when a receiver accepts connections but never responds. The bearer check uses a local gateway because the cached core Collector image does not ship the contrib `bearertokenauth` extension; [examples/collector/collector-auth-tls-config.yaml](examples/collector/collector-auth-tls-config.yaml) shows the contrib deployment shape and [examples/collector/collector-config.yaml](examples/collector/collector-config.yaml) a plaintext local Collector, both ready to run with Docker. The container, certificates, and output are removed on exit (`-- --keep` keeps the temporary directory; `-- --strict` turns a missing prerequisite into a failure instead of `SKIP`). Neither smoke test publishes anything or changes the package version.
+
 
 `npm run check:docs` verifies local Markdown links. `npm run check:signals` compares the three bundled YAML files byte-for-byte with a Java checkout (the sibling `../observability-sdk-java` by default; pass another path or set `JAVA_SDK_ROOT`). CI runs these checks, type checks, builds, core and adapter tests on Node 22 and 24, and the adapter consumer smoke test on Node 24.
 

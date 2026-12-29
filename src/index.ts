@@ -26,6 +26,7 @@ export type {
   ResolvedBatchConfig,
   ResolvedSdkConfig,
   SdkConfigOptions,
+  TraceSamplerName,
 } from "./config.js";
 export { LogSeverity, SignalKind } from "./enums.js";
 export { createLogBridge, OpenanLogBridge } from "./log-bridge.js";

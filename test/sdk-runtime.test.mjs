@@ -19,7 +19,7 @@
 
 import assert from "node:assert/strict";
 import test from "node:test";
-import { logs, metrics, trace } from "@opentelemetry/api";
+import { context, logs, metrics, trace, TraceFlags } from "@opentelemetry/api";
 import { ExportResultCode } from "@opentelemetry/core";
 import { AggregationTemporality, DataPointType, InMemoryMetricExporter } from "@opentelemetry/sdk-metrics";
 import { SdkConfig } from "../dist/config.js";
@@ -79,6 +79,14 @@ function createFakeExporter(kind) {
   return { exporter, state };
 }
 
+function captureWarnings(t) {
+  const original = console.warn;
+  const messages = [];
+  console.warn = (...args) => { messages.push(args.map(String).join(" ")); };
+  t.after(() => { console.warn = original; });
+  return messages;
+}
+
 function createSdk(overrides = {}) {
   const traces = createFakeExporter("trace");
   const metrics = createFakeExporter("metric");
@@ -127,6 +135,8 @@ test("runtime status, versions, diagnostics, and provider getters are immutable 
   assert.equal(summary.histogramAggregationSource, "default");
   assert.equal(summary.captureA2aPayloads, "true");
   assert.equal(summary.redactSensitiveData, "false");
+  assert.equal(summary.sampler, "parentbased_always_on");
+  assert.equal(summary.samplerSource, "default");
   assert.equal(summary.endpointSource, "builder");
   assert.equal(summary.serviceNameSource, "builder");
   assert.equal(summary.metricIntervalSource, "builder");
@@ -213,6 +223,49 @@ test("SDK instrumentation scope name matches Java across traces, metrics, and lo
   );
 });
 
+test("trace sampler configuration controls exported spans and preserves parent-based decisions", async (t) => {
+  const cases = [
+    { sampler: "always_on", samplerArg: 1, expectRoot: true },
+    { sampler: "always_off", samplerArg: 1, expectRoot: false },
+    { sampler: "traceidratio", samplerArg: 0, expectRoot: false },
+    { sampler: "traceidratio", samplerArg: 1, expectRoot: true },
+    { sampler: "parentbased_always_on", samplerArg: 1, expectRoot: true },
+    { sampler: "parentbased_always_off", samplerArg: 1, expectRoot: false },
+    { sampler: "parentbased_traceidratio", samplerArg: 0, expectRoot: false },
+    { sampler: "parentbased_traceidratio", samplerArg: 1, expectRoot: true },
+  ];
+  for (const { sampler, samplerArg, expectRoot } of cases) {
+    const { sdk, traces } = createSdk({ sampler, samplerArg });
+    try {
+      const span = sdk.getTracerProvider().getTracer("test").startSpan("root");
+      span.end();
+      assert.equal(await sdk.flush(2000), true, sampler);
+      assert.equal(traces.state.exported.flat().length, expectRoot ? 1 : 0, sampler);
+    } finally {
+      await sdk.close();
+    }
+  }
+
+  const { sdk, traces } = createSdk({ sampler: "parentbased_always_off" });
+  t.after(() => sdk.close());
+  const parentContext = trace.setSpanContext(context.active(), {
+    traceId: "0123456789abcdef0123456789abcdef",
+    spanId: "0123456789abcdef",
+    traceFlags: TraceFlags.SAMPLED,
+    isRemote: true,
+  });
+  const child = sdk.getTracerProvider().getTracer("test").startSpan(
+    "child-of-sampled-remote",
+    undefined,
+    parentContext,
+  );
+  child.end();
+  assert.equal(await sdk.flush(2000), true);
+  const exported = traces.state.exported.flat();
+  assert.equal(exported.length, 1);
+  assert.equal(exported[0].name, "child-of-sampled-remote");
+});
+
 test("flush reports exporter failures per signal and counts are never reset", async (t) => {
   const { sdk, traces, metrics, logs } = createSdk();
   t.after(() => sdk.close());
@@ -262,6 +315,7 @@ test("updateExporters rejects provider-fixed changes and invalid configuration",
     { histogramAggregation: "base2_exponential_bucket_histogram" },
     { captureA2aPayloads: false },
     { redactSensitiveData: true },
+    { sampler: "always_off" },
     { spanBatch: { scheduleDelayMillis: 1000, exportTimeoutMillis: 2000 } },
     { logBatch: { scheduleDelayMillis: 2000, exportTimeoutMillis: 2000 } },
   ];
@@ -276,6 +330,11 @@ test("updateExporters rejects provider-fixed changes and invalid configuration",
   assert.equal(sdk.runtimeStatus().reconfiguring, false);
   assert.equal(await sdk.updateExporters(null), false);
   assert.equal(sdk.runtimeStatus().reconfiguring, false);
+
+  const ratio = createSdk({ sampler: "traceidratio", samplerArg: 0.5 });
+  t.after(() => ratio.sdk.close());
+  assert.equal(await ratio.sdk.updateExporters(resolved({ sampler: "traceidratio", samplerArg: 0.25 })), false);
+  assert.equal(await ratio.sdk.updateExporters(resolved({ sampler: "traceidratio", samplerArg: 0.5 })), true);
 });
 
 test("updateExporters installs new exporters, ignores enabled, and reports old shutdown failures", async (t) => {
@@ -418,6 +477,63 @@ test("close during updateExporters shuts down the replacement without installing
   assert.equal(sdk.spanExporter.holder.exporter, traces.exporter);
   assert.equal(sdk.runtimeStatus().reconfiguring, false);
   assert.equal(sdk.runtimeStatus().closed, true);
+});
+
+test("updateExporters merges a partial update with the active exporter options", async (t) => {
+  const { sdk } = createSdk();
+  t.after(() => sdk.close());
+  assert.equal(await sdk.updateExporters(resolved({
+    endpoint: "http://127.0.0.1:4417",
+    protocol: "http/protobuf",
+    headers: { "x-test": "first" },
+  })), true);
+  // Only the fields that are set are replaced; the endpoint and protocol stay active.
+  assert.equal(await sdk.updateExporters(new SdkConfig({ headers: { "x-test": "second" } })), true);
+  const summary = sdk.diagnosticSummary();
+  assert.equal(summary.endpointOrigin, "http://127.0.0.1:4417");
+  assert.equal(summary.protocol, "http/protobuf");
+  assert.equal(summary.serviceName, "sdk-test");
+  assert.equal(sdk.runtimeStatus().reconfiguring, false);
+});
+
+test("exporter update and close diagnostics name the failure without echoing secrets", async (t) => {
+  const warnings = captureWarnings(t);
+  const { sdk, traces, logs } = createSdk();
+  assert.equal(await sdk.updateExporters(new SdkConfig({ endpoint: "http://user:secret@127.0.0.1:4317" })), false);
+  assert.equal(warnings.at(-1),
+    'Observation exporter update failed reason=INVALID_CONFIG error="Invalid OTLP endpoint (option "endpoint"): ' +
+    'user information is not allowed; pass credentials through headers"');
+  assert.equal(warnings.at(-1).includes("secret"), false);
+
+  // Buffered records that fail to export during close are reported once per signal
+  // and never reject; an exporter whose shutdown fails still rejects.
+  traces.state.mode = "fail";
+  logs.state.shutdownError = new Error("synthetic log shutdown failure");
+  record(sdk);
+  await assert.rejects(sdk.close(), /synthetic log shutdown failure/);
+  assert.equal(sdk.runtimeStatus().closed, true);
+  assert.equal(traces.state.shutdownCalls, 1);
+  assert.equal(logs.state.shutdownCalls, 1);
+  const text = warnings.join("\n");
+  assert.match(text, /Observation export failed during close signal=trace: buffered records were dropped/);
+  assert.doesNotMatch(text, /signal=metric: buffered records/);
+  assert.doesNotMatch(text, /signal=log: buffered records/);
+  // close() is idempotent and keeps reporting the same shutdown failure.
+  await assert.rejects(sdk.close(), /synthetic log shutdown failure/);
+  assert.equal(logs.state.shutdownCalls, 1);
+});
+
+test("close succeeds when buffered records export cleanly and is idempotent", async (t) => {
+  const warnings = captureWarnings(t);
+  const { sdk, traces, metrics, logs } = createSdk();
+  record(sdk);
+  await sdk.close();
+  await sdk.close();
+  assert.equal(sdk.runtimeStatus().closed, true);
+  assert.equal(traces.state.shutdownCalls, 1);
+  assert.equal(metrics.state.shutdownCalls, 1);
+  assert.equal(logs.state.shutdownCalls, 1);
+  assert.equal(warnings.join("\n").includes("during close"), false);
 });
 
 test("histogramAggregation selects explicit seconds buckets or exponential histograms", async (t) => {

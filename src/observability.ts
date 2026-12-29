@@ -51,7 +51,7 @@ import {
 } from "./definitions.js";
 import { LogSeverity, SignalKind } from "./enums.js";
 import { noopObservationSpan, ObservationSpan } from "./span.js";
-import { rejectionReason, ValidationFailure, warnRejected } from "./validation.js";
+import { describeRejection, ValidationFailure, warnRejected } from "./validation.js";
 
 const A2AT_PREFIX = "gen_ai.agent.a2at.";
 const A2A_OPERATION_NAME = "gen_ai.agent.a2a.operation.name";
@@ -153,7 +153,7 @@ export class Observability {
       span.setAttributes(removeA2aPayloads(converted, this.captureA2aPayloads, this.catalog));
       return true;
     } catch (error) {
-      console.warn(`A2A span attributes rejected reason=${rejectionReason(error)}`);
+      console.warn(`Observation A2A span attributes rejected ${describeRejection(error)}`);
       return false;
     }
   }
@@ -183,7 +183,7 @@ export class Observability {
         false,
       );
     } catch (error) {
-      console.warn(`A2A span handle rejected reason=${rejectionReason(error)}`);
+      console.warn(`Observation A2A span handle rejected ${describeRejection(error)}`);
       return undefined;
     }
   }
@@ -222,9 +222,11 @@ export class Observability {
         const extension = selectExtension(attributes, this.catalog.spans, this.catalog);
         definition = resolveSpanDefinition(this.catalog, name, extension);
       } else {
-        if (spanKind !== SpanKind.INTERNAL) throw new ValidationFailure("INVALID_KIND");
+        // Resolve the name first so a misspelled signal reports UNKNOWN_SIGNAL,
+        // not a misleading INVALID_KIND.
         const named = this.catalog.namedTrace(name);
         if (!named) throw new ValidationFailure("UNKNOWN_SIGNAL");
+        if (spanKind !== SpanKind.INTERNAL) throw new ValidationFailure("INVALID_KIND");
         definition = named;
       }
       const converted = removeA2aPayloads(
@@ -248,7 +250,7 @@ export class Observability {
         true,
       );
     } catch (error) {
-      warnRejected("trace", error);
+      warnRejected("trace", error, name);
       return noopObservationSpan(this.catalog);
     }
   }
@@ -289,14 +291,16 @@ export class Observability {
       if (definition.integer && !Number.isSafeInteger(value)) throw new ValidationFailure("INVALID_ARGUMENT");
       let converted = convertAttributes(attributes, "M", definition.allowed, this.redactSensitiveData, this.catalog);
       if (definition.a2a) {
-        if (!Object.hasOwn(converted, A2A_OPERATION_NAME)) throw new ValidationFailure("MISSING_REQUIRED_ATTRIBUTE");
+        if (!Object.hasOwn(converted, A2A_OPERATION_NAME)) {
+          throw new ValidationFailure("MISSING_REQUIRED_ATTRIBUTE", A2A_OPERATION_NAME);
+        }
         converted = { ...converted, "gen_ai.system": "a2a" };
       } else {
         for (const required of definition.required) {
           const declaredName = this.catalog.attributes.get(required)?.name ?? A2AT_PREFIX + required;
           const requiredValue = converted[declaredName];
           if (requiredValue === undefined || (typeof requiredValue === "string" && !requiredValue.trim())) {
-            throw new ValidationFailure("MISSING_REQUIRED_ATTRIBUTE");
+            throw new ValidationFailure("MISSING_REQUIRED_ATTRIBUTE", declaredName);
           }
         }
       }
@@ -306,7 +310,7 @@ export class Observability {
         this.counters.get(definition.name)?.add(value, converted, targetContext);
       }
     } catch (error) {
-      warnRejected("metric", error);
+      warnRejected("metric", error, metricId);
     }
   }
 
@@ -358,7 +362,7 @@ export class Observability {
         context: logContext,
       });
     } catch (error) {
-      warnRejected("log", error);
+      warnRejected("log", error, name);
     }
   }
 

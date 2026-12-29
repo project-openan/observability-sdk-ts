@@ -82,9 +82,12 @@ test("A2A spans convert attributes and reject invalid names, kinds, and aliases"
   assert.match(text, /reason=MISSING_REQUIRED_ATTRIBUTE/);
   assert.match(text, /reason=INVALID_EXTENSION/);
   assert.match(text, /reason=INVALID_KIND/);
-  assert.match(text, /reason=UNKNOWN_SIGNAL/);
-  assert.equal(text.includes("secret-unknown-key"), false);
+  assert.match(text, /reason=UNKNOWN_SIGNAL name="unknown"/);
+  // Diagnostics name the rejected attribute but never echo attribute values.
+  assert.match(text, /reason=INVALID_ATTRIBUTE attribute="secret-unknown-key"/);
+  assert.match(text, /reason=MISSING_REQUIRED_ATTRIBUTE attribute="gen_ai\.agent\.a2at\.task\.type"/);
   assert.equal(text.includes("private-value"), false);
+  assert.equal(text.includes("user:pass"), false);
 });
 
 test("stream and subscription event spans are ordinary children, never root links", async (t) => {

@@ -17,7 +17,7 @@
  *    under the License.
  */
 
-/** Fixed diagnostic reasons; no caller-provided names or values are included. */
+/** Fixed diagnostic reasons; no attribute values or payloads are ever included. */
 export type ValidationReason =
   | "UNKNOWN_SIGNAL"
   | "INVALID_KIND"
@@ -29,11 +29,19 @@ export type ValidationReason =
   | "INVALID_ARGUMENT"
   | "INTERNAL_ERROR";
 
-/** Internal validation failure; not part of the supported public API. */
+/**
+ * Internal validation failure; not part of the supported public API. The
+ * optional subject names the identifier that failed validation (a signal,
+ * attribute, or extension name). It is never a value or a payload.
+ */
 export class ValidationFailure extends Error {
-  constructor(readonly reason: ValidationReason) {
+  readonly subject?: string;
+
+  constructor(readonly reason: ValidationReason, subject?: unknown) {
     super(reason);
     this.name = "ValidationFailure";
+    const identifier = diagnosticIdentifier(subject);
+    if (identifier !== undefined) this.subject = identifier;
   }
 }
 
@@ -42,7 +50,30 @@ export function rejectionReason(error: unknown): ValidationReason {
   return error instanceof ValidationFailure ? error.reason : "INTERNAL_ERROR";
 }
 
-/** Writes only a fixed reason to the diagnostic channel. */
-export function warnRejected(signal: string, error: unknown): void {
-  console.warn(`Observation ${signal} rejected reason=${rejectionReason(error)}`);
+/**
+ * Bounds a caller-provided identifier before it reaches the diagnostic
+ * channel: control characters become "?" and the text is cut at 128
+ * characters. Non-string input yields no identifier.
+ */
+export function diagnosticIdentifier(value: unknown): string | undefined {
+  if (typeof value !== "string") return undefined;
+  return value.replace(/[\u0000-\u001f\u007f]/g, "?").slice(0, 128);
+}
+
+/** Formats "reason=..." plus the offending attribute, when known. */
+export function describeRejection(error: unknown): string {
+  const reason = `reason=${rejectionReason(error)}`;
+  const subject = error instanceof ValidationFailure ? error.subject : undefined;
+  return subject === undefined ? reason : `${reason} attribute="${subject}"`;
+}
+
+/**
+ * Writes a fixed reason, the signal name, and the offending attribute (when
+ * known) to the diagnostic channel. Values and payloads are never included.
+ */
+export function warnRejected(signal: string, error: unknown, name?: unknown): void {
+  const parts = [`Observation ${signal} rejected`, describeRejection(error)];
+  const signalName = diagnosticIdentifier(name);
+  if (signalName !== undefined) parts.push(`name="${signalName}"`);
+  console.warn(parts.join(" "));
 }

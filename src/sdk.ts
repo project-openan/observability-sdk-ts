@@ -48,9 +48,14 @@ import { defaultResource, resourceFromAttributes } from "@opentelemetry/resource
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import {
+  AlwaysOffSampler,
+  AlwaysOnSampler,
   BatchSpanProcessor,
+  ParentBasedSampler,
+  TraceIdRatioBasedSampler,
   TracerProvider,
   type ReadableSpan,
+  type Sampler,
   type SpanExporter,
 } from "@opentelemetry/sdk-trace";
 import { A2AStreamCancellation } from "./a2a-stream-cancellation.js";
@@ -109,9 +114,19 @@ class ExportFailures {
   trace = 0;
   metric = 0;
   log = 0;
+  private readonly reported = new Set<FailureSignal>();
 
-  increment(signal: FailureSignal): void {
+  /** Counts a failed batch and reports the first failure of each failure episode. */
+  record(signal: FailureSignal, error: unknown): void {
     this[signal] += 1;
+    if (this.reported.has(signal)) return;
+    this.reported.add(signal);
+    console.warn(`Observation export failed signal=${signal} error="${diagnosticMessage(error)}"`);
+  }
+
+  /** Ends a failure episode so that a later failure is reported again. */
+  recovered(signal: FailureSignal): void {
+    this.reported.delete(signal);
   }
 
   get total(): number {
@@ -206,7 +221,11 @@ class SwitchingSpanExporter implements SpanExporter {
         code: ExportResultCode.FAILED,
         error: new Error("OTLP trace export failed"),
       };
-      if (effective.code !== ExportResultCode.SUCCESS) this.failures.increment("trace");
+      if (effective.code !== ExportResultCode.SUCCESS) {
+        this.failures.record("trace", effective.error);
+      } else {
+        this.failures.recovered("trace");
+      }
       holder.release();
       resultCallback(effective);
     };
@@ -235,7 +254,11 @@ class SwitchingMetricExporter implements PushMetricExporter {
         code: ExportResultCode.FAILED,
         error: new Error("OTLP metric export failed"),
       };
-      if (effective.code !== ExportResultCode.SUCCESS) this.failures.increment("metric");
+      if (effective.code !== ExportResultCode.SUCCESS) {
+        this.failures.record("metric", effective.error);
+      } else {
+        this.failures.recovered("metric");
+      }
       holder.release();
       resultCallback(effective);
     };
@@ -287,7 +310,11 @@ class SwitchingLogExporter implements LogRecordExporter {
         code: ExportResultCode.FAILED,
         error: new Error("OTLP log export failed"),
       };
-      if (effective.code !== ExportResultCode.SUCCESS) this.failures.increment("log");
+      if (effective.code !== ExportResultCode.SUCCESS) {
+        this.failures.record("log", effective.error);
+      } else {
+        this.failures.recovered("log");
+      }
       holder.release();
       resultCallback(effective);
     };
@@ -326,14 +353,17 @@ export class ObservabilitySdk {
   private enabledState: boolean;
   private readonly providerConfig: ResolvedSdkConfig;
   private activeConfig: ResolvedSdkConfig;
+  /** Options behind activeConfig; later exporter updates merge on top of them. */
+  private activeOptions: SdkConfigOptions;
   private closed = false;
   private closePromise?: Promise<void>;
   private reconfiguring = false;
   private readonly observability: Observability;
 
-  private constructor(config: ResolvedSdkConfig, exporters: ExporterSet) {
+  private constructor(config: ResolvedSdkConfig, exporters: ExporterSet, options: SdkConfigOptions = {}) {
     this.providerConfig = config;
     this.activeConfig = config;
+    this.activeOptions = { ...options };
     this.enabledState = config.enabled;
     this.spanExporter = new SwitchingSpanExporter(exporters.traces, this.failures);
     this.metricExporter = new SwitchingMetricExporter(exporters.metrics, this.failures);
@@ -351,6 +381,7 @@ export class ObservabilitySdk {
 
     this.traceProvider = new TracerProvider({
       resource,
+      sampler: createTraceSampler(config),
       spanProcessors: [
         new A2AStreamCancellation(),
         new BatchSpanProcessor({
@@ -415,7 +446,7 @@ export class ObservabilitySdk {
     this.installContextManager();
     const exporters = createExporters(resolved);
     try {
-      return new ObservabilitySdk(resolved, exporters);
+      return new ObservabilitySdk(resolved, exporters, config instanceof SdkConfig ? config.options : config);
     } catch (error) {
       void shutdownExporters([exporters.traces, exporters.metrics, exporters.logs]);
       throw error;
@@ -483,35 +514,52 @@ export class ObservabilitySdk {
   /**
    * Replaces the OTLP exporters used by existing trace, metric, and log
    * pipelines. Provider-fixed settings cannot change on a running instance.
-   * The method first builds all replacement exporters and flushes the current
-   * providers. If either step fails, the active exporters remain in use. If
-   * the SDK closes before replacement, new exporters are shut down and the
-   * update fails. Once replacement has happened, failure to shut down an old
-   * exporter reports failure but does not roll back the replacement.
+   * Options that are omitted keep their current values; batch options merge
+   * per field and headers are replaced as a whole. The method first builds
+   * all replacement exporters and flushes the current providers. If either
+   * step fails, the active exporters remain in use. If the SDK closes before
+   * replacement, new exporters are shut down and the update fails. Once
+   * replacement has happened, failure to shut down an old exporter reports
+   * failure but does not roll back the replacement. Every failure is
+   * reported through the diagnostic channel with a fixed reason.
    */
   async updateExporters(config: SdkConfig | SdkConfigOptions): Promise<boolean> {
-    if (config === null || config === undefined || this.closed || this.reconfiguring) return false;
+    if (config === null || config === undefined) {
+      return this.rejectUpdate("INVALID_CONFIG", new TypeError("config must be an options object or SdkConfig"));
+    }
+    if (this.closed) return this.rejectUpdate("SDK_CLOSED");
+    if (this.reconfiguring) return this.rejectUpdate("UPDATE_IN_PROGRESS");
     this.reconfiguring = true;
     let replacement: ExporterSet | undefined;
     try {
       let resolved: ResolvedSdkConfig;
+      let merged: SdkConfigOptions;
       try {
-        resolved = (config instanceof SdkConfig ? config : new SdkConfig(config)).resolve();
-      } catch {
-        return false;
+        merged = mergeOptions(this.activeOptions, config instanceof SdkConfig ? config.options : config);
+        resolved = (config instanceof SdkConfig ? withOptions(config, merged) : new SdkConfig(merged)).resolve();
+      } catch (error) {
+        return this.rejectUpdate("INVALID_CONFIG", error);
       }
-      if (!sameProviderSettings(this.providerConfig, resolved)) return false;
+      const changed = changedProviderSettings(this.providerConfig, resolved);
+      if (changed.length > 0) {
+        return this.rejectUpdate("PROVIDER_SETTINGS_CHANGED", undefined, `changed=${changed.join(",")}`);
+      }
       try {
         replacement = createExporters(resolved);
-      } catch {
-        return false;
+      } catch (error) {
+        return this.rejectUpdate("EXPORTER_INIT_FAILED", error);
       }
       const timeoutMillis = resolved.exportTimeoutMillis > 0 ? resolved.exportTimeoutMillis : 30_000;
       const drained = await this.flushProviders(timeoutMillis);
-      if (!drained || this.closed) {
+      if (this.closed) {
         await shutdownExporters([replacement.traces, replacement.metrics, replacement.logs]);
         replacement = undefined;
-        return false;
+        return this.rejectUpdate("SDK_CLOSED");
+      }
+      if (!drained) {
+        await shutdownExporters([replacement.traces, replacement.metrics, replacement.logs]);
+        replacement = undefined;
+        return this.rejectUpdate("FLUSH_FAILED");
       }
       const next = replacement;
       replacement = undefined;
@@ -521,19 +569,32 @@ export class ObservabilitySdk {
         this.logExporter.replace(next.logs),
       ];
       this.activeConfig = resolved;
+      this.activeOptions = merged;
       const results = await Promise.allSettled(retired);
-      return results.every((result) => result.status === "fulfilled");
-    } catch {
+      const failed = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
+      if (failed) return this.rejectUpdate("EXPORTER_SHUTDOWN_FAILED", failed.reason);
+      return true;
+    } catch (error) {
       if (replacement) await shutdownExporters([replacement.traces, replacement.metrics, replacement.logs]);
-      return false;
+      return this.rejectUpdate("INTERNAL_ERROR", error);
     } finally {
       this.reconfiguring = false;
     }
   }
 
+  /** Reports a failed exporter update with a fixed reason and optional detail. */
+  private rejectUpdate(reason: string, error?: unknown, detail?: string): false {
+    let message = `Observation exporter update failed reason=${reason}`;
+    if (detail !== undefined) message += ` ${detail}`;
+    if (error !== undefined) message += ` error="${diagnosticMessage(error)}"`;
+    console.warn(message);
+    return false;
+  }
+
   /**
    * Waits for pending signals to be exported. Returns false when a provider
-   * exceeds the supplied timeout or an exporter failed since the previous flush.
+   * exceeds the supplied timeout (30 seconds by default) or an exporter
+   * failed since the previous flush.
    */
   async forceFlush(timeoutMillis = 30_000): Promise<boolean> {
     if (typeof timeoutMillis !== "number" || !Number.isFinite(timeoutMillis) || timeoutMillis < 0) {
@@ -550,19 +611,57 @@ export class ObservabilitySdk {
     return this.forceFlush(timeoutMillis);
   }
 
-  /** Closes all providers and releases exporter resources. Idempotent. */
+  /**
+   * Closes all providers and releases exporter resources. Idempotent.
+   * Export failures during the final flush are reported as warnings and do
+   * not reject; buffered records are then dropped. Any other provider or
+   * exporter shutdown failure rejects.
+   */
   close(): Promise<void> {
     if (this.closePromise) return this.closePromise;
     this.closed = true;
-    this.closePromise = Promise.allSettled([
-      Promise.resolve().then(() => this.traceProvider.shutdown()),
-      Promise.resolve().then(() => this.meterProvider.shutdown()),
-      Promise.resolve().then(() => this.loggerProvider.shutdown()),
-    ]).then((results) => {
-      const failed = results.find((result): result is PromiseRejectedResult => result.status === "rejected");
-      if (failed) throw failed.reason;
-    });
+    this.closePromise = this.shutdownProviders();
     return this.closePromise;
+  }
+
+  /**
+   * OTel JS skips exporter shutdown when the final flush of a batch processor
+   * fails, so every exporter is retired again afterwards; retiring an
+   * exporter the provider already shut down is a no-op.
+   */
+  private async shutdownProviders(): Promise<void> {
+    const before = this.failures.snapshot();
+    const targets = [
+      { signal: "trace", shutdown: () => this.traceProvider.shutdown() },
+      { signal: "metric", shutdown: () => this.meterProvider.shutdown() },
+      { signal: "log", shutdown: () => this.loggerProvider.shutdown() },
+    ] as const;
+    const providers = await Promise.all(targets.map(async (target) => {
+      try {
+        await target.shutdown();
+        return { signal: target.signal, error: undefined as unknown };
+      } catch (error) {
+        return { signal: target.signal, error };
+      }
+    }));
+    const exporters = await Promise.allSettled([
+      this.spanExporter.shutdown(),
+      this.metricExporter.shutdown(),
+      this.logExporter.shutdown(),
+    ]);
+    const errors: unknown[] = [];
+    for (const { signal, error } of providers) {
+      if (error === undefined) continue;
+      if (this.failures[signal] > before[signal]) {
+        console.warn(`Observation export failed during close signal=${signal}: buffered records were dropped`);
+      } else {
+        errors.push(error);
+      }
+    }
+    for (const result of exporters) {
+      if (result.status === "rejected" && !errors.includes(result.reason)) errors.push(result.reason);
+    }
+    if (errors.length > 0) throw errors[0];
   }
 
   private async flushProviders(timeoutMillis: number): Promise<boolean> {
@@ -694,21 +793,77 @@ async function shutdownExporters(exporters: ShutdownExporter[]): Promise<void> {
   await Promise.allSettled(exporters.map((exporter) => Promise.resolve().then(() => exporter.shutdown())));
 }
 
-function sameProviderSettings(left: ResolvedSdkConfig, right: ResolvedSdkConfig): boolean {
-  return left.serviceName === right.serviceName &&
-    left.metricIntervalMillis === right.metricIntervalMillis &&
-    left.histogramAggregation === right.histogramAggregation &&
-    left.captureA2aPayloads === right.captureA2aPayloads &&
-    left.redactSensitiveData === right.redactSensitiveData &&
-    sameBatch(left.spanBatch, right.spanBatch) &&
-    sameBatch(left.logBatch, right.logBatch);
+function createTraceSampler(config: ResolvedSdkConfig): Sampler {
+  switch (config.sampler) {
+    case "always_on":
+      return new AlwaysOnSampler();
+    case "always_off":
+      return new AlwaysOffSampler();
+    case "traceidratio":
+      return new TraceIdRatioBasedSampler(config.samplerArg);
+    case "parentbased_always_on":
+      return new ParentBasedSampler({ root: new AlwaysOnSampler() });
+    case "parentbased_always_off":
+      return new ParentBasedSampler({ root: new AlwaysOffSampler() });
+    case "parentbased_traceidratio":
+      return new ParentBasedSampler({ root: new TraceIdRatioBasedSampler(config.samplerArg) });
+  }
 }
 
-function sameBatch(left: ResolvedSdkConfig["spanBatch"], right: ResolvedSdkConfig["spanBatch"]): boolean {
-  return left.maxQueueSize === right.maxQueueSize &&
-    left.maxExportBatchSize === right.maxExportBatchSize &&
-    left.scheduleDelayMillis === right.scheduleDelayMillis &&
-    left.exportTimeoutMillis === right.exportTimeoutMillis;
+/**
+ * Applies the options of an exporter update on top of the active ones. Only
+ * omitted options keep their current value; batch options merge per field
+ * and headers are replaced as a whole.
+ */
+function mergeOptions(active: SdkConfigOptions, update: SdkConfigOptions): SdkConfigOptions {
+  const merged: SdkConfigOptions = { ...active, ...pruneUndefined(update) };
+  if (update.spanBatch !== undefined) {
+    merged.spanBatch = { ...(active.spanBatch ?? {}), ...pruneUndefined(update.spanBatch) };
+  }
+  if (update.logBatch !== undefined) {
+    merged.logBatch = { ...(active.logBatch ?? {}), ...pruneUndefined(update.logBatch) };
+  }
+  return merged;
+}
+
+function pruneUndefined<T extends object>(value: T): T {
+  return Object.fromEntries(Object.entries(value).filter(([, entry]) => entry !== undefined)) as T;
+}
+
+/** Returns an SdkConfig of the same class that resolves the merged options. */
+function withOptions(config: SdkConfig, options: SdkConfigOptions): SdkConfig {
+  const copy = Object.create(Object.getPrototypeOf(config), Object.getOwnPropertyDescriptors(config)) as SdkConfig;
+  Object.defineProperty(copy, "options", { value: options, enumerable: true, configurable: true, writable: true });
+  return copy;
+}
+
+/** Lists the provider-fixed settings that differ between two resolved configs. */
+function changedProviderSettings(left: ResolvedSdkConfig, right: ResolvedSdkConfig): string[] {
+  const changed: string[] = [];
+  for (const key of [
+    "serviceName",
+    "metricIntervalMillis",
+    "histogramAggregation",
+    "captureA2aPayloads",
+    "redactSensitiveData",
+    "sampler",
+    "samplerArg",
+  ] as const) {
+    if (left[key] !== right[key]) changed.push(key);
+  }
+  for (const key of ["maxQueueSize", "maxExportBatchSize", "scheduleDelayMillis", "exportTimeoutMillis"] as const) {
+    if (left.spanBatch[key] !== right.spanBatch[key]) changed.push(`spanBatch.${key}`);
+    if (left.logBatch[key] !== right.logBatch[key]) changed.push(`logBatch.${key}`);
+  }
+  return changed;
+}
+
+/** Collapses an unknown error into one short single-line message. */
+function diagnosticMessage(error: unknown): string {
+  const raw = error instanceof Error ? error.message : typeof error === "string" ? error : "";
+  const flat = raw.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+  if (!flat) return "exporter returned no error details";
+  return flat.length > 512 ? `${flat.slice(0, 512)}…` : flat;
 }
 
 /**

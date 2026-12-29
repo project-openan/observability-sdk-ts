@@ -23,6 +23,10 @@ The SDK validates structured inputs against the bundled YAML and then creates Op
 
 The SDK does not replace the application's tracer provider or auto-instrument A2A transports. Create spans through `observe.trace` or use the low-level helpers (`enrichA2ASpan`, `borrowA2ASpan`, `A2AStreamCancellation`) with an external implementation. `SignalKind` values or matching OpenTelemetry `SpanKind` numbers are accepted for `kind`.
 
+## Trace sampling
+
+The SDK passes the configured sampler to the OpenTelemetry JS `TracerProvider`. `always_on` and `always_off` use `AlwaysOnSampler` and `AlwaysOffSampler`; `traceidratio` uses `TraceIdRatioBasedSampler(ratio)`; each `parentbased_*` name wraps the matching root sampler in `ParentBasedSampler`. The default `parentbased_always_on` inherits the sampled flag from a valid parent span context and samples root spans. Sampling happens before span creation and processing, so dropped spans never reach the span processor or exporter; metrics and logs are not sampled by this setting. See [Configuration](configuration.md#trace-sampling) for precedence, validation, and diagnostics.
+
 ## Metrics
 
 `observe.metric(metricId, value, attributes?, spanOrOptions?)` records a configured counter or histogram sample. The metric type and unit come from YAML:
